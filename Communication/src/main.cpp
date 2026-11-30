@@ -1,233 +1,143 @@
 #include <Arduino.h>
-#include <A6RS.h>
-#include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 
+namespace {
 constexpr unsigned long BAUD_RATE = 115200;
-A6RS busMoteurs(Serial2, 2);  // DE/RE du MAX485 sur la broche 2
-int flag = 0;
-int i = 0, j = 0;
-int matrice[5][9999] = {0};  // Déclaration de la matrice globale
-int controle_driver=999;
-int ecrire_raspberry_flag=0;
-int free_drive_flag=0;
-String message_raspberry;
-String message_moteur1;
-String message_moteur2;
-String message_moteur3;
-String message_moteurRotation;
-String message_moteurPince;
-void menu();
-void ecrire_matrice();
-void driver();
-void ecrireToRaspberry();
-void free_drive();
-String message;
-void setup() 
+constexpr size_t NB_AXES = 5;
+constexpr size_t MAX_POINTS = 9999;
+constexpr size_t TAILLE_LIGNE = 128;
+
+int matrice[NB_AXES][MAX_POINTS];
+size_t nombrePoints = 0;
+bool receptionMatrice = false;
+const char* erreurMatrice = nullptr;
+char ligne[TAILLE_LIGNE];
+size_t longueurLigne = 0;
+bool ligneInvalide = false;
+
+void repondre(const char* message)
 {
-    Serial.begin(BAUD_RATE);   // Moniteur USB pour le débogage
-    Serial1.begin(BAUD_RATE);  // UART matériel : RX1 broche 0, TX1 broche 1
-    busMoteurs.begin(BAUD_RATE);
-    Serial3.begin(BAUD_RATE);  // UART matériel : RX3 broche 15, TX3 broche 14
-    Serial4.begin(BAUD_RATE);  // UART matériel : RX4 broche 16, TX4 broche 17
-    Serial5.begin(BAUD_RATE);  // UART matériel : RX5 broche 21, TX5 broche 20
-    Serial.println("UART du Teensy 4.1 initialise.");
-    
+    Serial1.println(message);
+    Serial.println(message);
 }
 
-bool lireConsigneMoteur(const char *ligne, long (&valeurs)[5])
+void afficherMatrice()
 {
-    for (long &valeur : valeurs)
-    {
-        char *fin;
-        errno = 0;
-        valeur = strtol(ligne, &fin, 10);
-        if (fin == ligne || errno == ERANGE
-            || (*fin && !isspace(static_cast<unsigned char>(*fin))))
-        {
-            return false;
+    Serial.print("Matrice recue (points : ");
+    Serial.print(nombrePoints);
+    Serial.println(")");
+    for (size_t point = 0; point < nombrePoints; ++point) {
+        Serial.print(matrice[0][point]);
+        for (size_t axe = 1; axe < NB_AXES; ++axe) {
+            Serial.print(' ');
+            Serial.print(matrice[axe][point]);
         }
-        ligne = fin;
+        Serial.println();
     }
-    while (isspace(static_cast<unsigned char>(*ligne)))
-    {
-        ++ligne;
+}
+
+// Valider les cinq entiers avant de modifier la matrice.
+bool ajouterPoint(char* texte)
+{
+    int valeurs[NB_AXES];
+    char* curseur = texte;
+    for (size_t axe = 0; axe < NB_AXES; ++axe) {
+        while (*curseur == ' ' || *curseur == '\t') ++curseur;
+        char* fin;
+        errno = 0;
+        long valeur = strtol(curseur, &fin, 10);
+        if (fin == curseur || errno == ERANGE ||
+            valeur < INT_MIN || valeur > INT_MAX) return false;
+        if (*fin != '\0' && *fin != ' ' && *fin != '\t') return false;
+        valeurs[axe] = static_cast<int>(valeur);
+        curseur = fin;
     }
-    return *ligne == '\0' && valeurs[0] >= 1 && valeurs[0] <= 247
-        && valeurs[1] >= INT32_MIN && valeurs[1] <= INT32_MAX
-        && valeurs[2] >= 1 && valeurs[2] <= 8000
-        && valeurs[3] >= 0 && valeurs[3] <= 65535
-        && valeurs[4] >= 0 && valeurs[4] <= 65535;
+    while (*curseur == ' ' || *curseur == '\t') ++curseur;
+    if (*curseur != '\0') return false;
+    if (valeurs[4] <= 0) return false;
+    for (size_t axe = 0; axe < NB_AXES; ++axe) {
+        matrice[axe][nombrePoints] = valeurs[axe];
+    }
+    ++nombrePoints;
+    return true;
+}
+
+
+void traiterLigne(char* texte)
+{
+    String commande(texte);
+    commande.trim();
+    if (commande.length() == 0) return;
+
+    // Le prompt de connexion Debian peut arriver sans fin de ligne.
+    if (commande == "START_MATRIX" ||
+        (!receptionMatrice && commande.endsWith(" login: START_MATRIX"))) {
+        nombrePoints = 0;
+        erreurMatrice = nullptr;
+        receptionMatrice = true;
+    } else if (commande == "STOP") {
+        if (receptionMatrice) nombrePoints = 0;
+        receptionMatrice = false;
+        repondre("STOPPED");
+    } else if (receptionMatrice && commande == "END_MATRIX") {
+        receptionMatrice = false;
+        if (erreurMatrice) {
+            nombrePoints = 0;
+            repondre(erreurMatrice);
+        } else if (nombrePoints == 0) {
+            repondre("ERROR_EMPTY_MATRIX");
+        } else {
+            // Cet octet de garde protege le M si le premier octet est perdu.
+            Serial1.write('\r');
+            repondre("MATRIX_DONE");
+            afficherMatrice();
+        }
+    } else if (receptionMatrice && !erreurMatrice) {
+        if (nombrePoints >= MAX_POINTS) {
+            erreurMatrice = "ERROR_MATRIX_FULL";
+        } else if (!ajouterPoint(texte)) {
+            erreurMatrice = "ERROR_EXPECTED_4_ANGLES_AND_POSITIVE_DURATION_MS";
+        }
+    }
+}
+
+void lireRaspberry()
+{
+    for (size_t lus = 0; lus < 128 && Serial1.available() > 0; ++lus) {
+        const int caractere = Serial1.read();
+        if (caractere == '\r' || caractere == '\n') {
+            if (ligneInvalide) {
+                if (receptionMatrice && !erreurMatrice) erreurMatrice = "ERR TRAME";
+            } else if (longueurLigne > 0) {
+                ligne[longueurLigne] = '\0';
+                traiterLigne(ligne);
+            }
+            longueurLigne = 0;
+            ligneInvalide = false;
+        } else if (!ligneInvalide) {
+            const bool texte = caractere == '\t' || (caractere >= ' ' && caractere <= '~');
+            if (texte && longueurLigne < TAILLE_LIGNE - 1) {
+                ligne[longueurLigne++] = static_cast<char>(caractere);
+            } else {
+                ligneInvalide = true;
+            }
+        }
+    }
+}
+
+
+}
+
+void setup()
+{
+    Serial.begin(BAUD_RATE);
+    Serial1.begin(BAUD_RATE);  // Raspberry Pi : RX1 broche 0, TX1 broche 1
+    Serial.println("UART du Teensy 4.1 initialise.");
 }
 
 void loop()
 {
-    menu();
-    driver();
+    lireRaspberry();
 }
-
-void menu()
-{
-    static constexpr char commandeMoteur[] = "DEPLACER_ABSOLU ";
-    static char ligne[80];
-    static size_t longueur = 0;
-    static bool ligneInvalide = false;
-
-    while (Serial1.available() > 0)
-    {
-        const int octet = Serial1.read();
-        if (octet != '\n')
-        {
-            if (octet > 0 && longueur < sizeof(ligne) - 1)
-            {
-                ligne[longueur++] = static_cast<char>(octet);
-            }
-            else
-            {
-                ligneInvalide = true;
-            }
-            continue;
-        }
-
-        if (longueur > 0 && ligne[longueur - 1] == '\r')
-        {
-            --longueur;
-        }
-        ligne[longueur] = '\0';
-        const bool invalide = ligneInvalide;
-        longueur = 0;
-        ligneInvalide = false;
-
-        if (invalide)
-        {
-            Serial1.println("ERR TRAME");
-        }
-        else if (strcmp(ligne, "START_MATRIX") == 0)
-        {
-            ecrire_matrice();
-        }
-        else if (strcmp(ligne, "FREE_DRIVE") == 0)
-        {
-            free_drive_flag = 1;
-        }
-        else if (strncmp(ligne, commandeMoteur, sizeof(commandeMoteur) - 1) == 0)
-        {
-            long valeurs[5];
-            if (!lireConsigneMoteur(ligne + sizeof(commandeMoteur) - 1, valeurs))
-            {
-                Serial1.println("ERR PARAMETRES");
-            }
-            else
-            {
-                const bool declenche = busMoteurs.deplacerAbsolu(
-                    static_cast<uint8_t>(valeurs[0]), static_cast<int32_t>(valeurs[1]),
-                    static_cast<uint16_t>(valeurs[2]), static_cast<uint32_t>(valeurs[3]),
-                    static_cast<uint32_t>(valeurs[4]));
-                Serial1.println(declenche ? "OK DECLENCHE" : "ERR VARIATEUR");
-            }
-        }
-        else if (*ligne)
-        {
-            Serial.println(ligne);
-        }
-        break;
-    }
-    if (ecrire_raspberry_flag == 1)
-    {
-        ecrireToRaspberry();
-    }
-}
-
-void driver()
-{
-    if(free_drive_flag==1)
-    {
-        free_drive();
-    }
-}
-
-void ecrire_matrice()
-{
-    //Serial.println("Veuillez entrer les valeurs de la matrice (5 valeurs séparées par des espaces) :");
-    for (int chill=0;message =='END_MATRIX';chill++)
-    {
-        String message = Serial1.readStringUntil('\n');
-        message.trim();
-        for (int i = 0; message == 'END_MATRIX'; i++) 
-        {
-            int pos = message.indexOf(' ');
-            if (pos == -1) 
-            {
-                matrice[j][i] = message.toInt();
-                break;
-            }
-            j++;
-
-            matrice[j][i] = message.substring(0, pos).toInt();
-            message = message.substring(pos + 1);
-            message.trim();
-        }      
-    }
-    Serial.println("Matrice recue :");
-    for (int ini=0; i ==0; i--) 
-    {
-      Serial.print(matrice[j][i]);
-      Serial.print(" ");
-      flag=1;
-    }
-    // Serial1.write("MATRIX_DONE\n");
-}
-void ecrireToRaspberry()
-{
-    Serial1.println(message_raspberry);
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// if (Serial1.available() > 0) {
-    //     String message = Serial1.readStringUntil('\n');
-    //     int message2;
-    //     message.trim();  // Retire notamment le '\r' éventuel
-    // for (int i = 0; i < 5; i++) {
-    //     int pos = message.indexOf(' ');
-    //     if (pos == -1) {
-    //         matrice[0][i] = message.toInt();
-    //         break;
-    //     }
-
-    //   matrice[0][i] = message.substring(0, pos).toInt();
-    //   message = message.substring(pos + 1);
-    //   message.trim();
-    // }
-
-    // Serial.println("Matrice recue :");
-    // for (int i = 0; i < 5; i++) {
-    //   Serial.print(matrice[0][i]);
-    //   Serial.print(" ");
-    //   flag=1;
-    // }
-    // Serial.println();
-
-    //     message2 = message.toInt();  // Stocke le message dans la variable globale
-    //     Serial.print("Message reçu : ");
-    //     Serial.println(message);
-    //     Serial.print("Message converti en entier : ");
-    //     Serial.println(message2+1);  // Affiche le message converti en entier
-        
-    // if(Serial.available() > 0 && flag != 0) 
-    // {
-    //  Serial1.write("MATRIX_DONE\n");
-    //  flag = 0;
-    // }
