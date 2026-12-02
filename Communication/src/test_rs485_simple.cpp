@@ -43,11 +43,13 @@
 
 /* ============================ RÉGLAGES ============================ */
 
-const uint8_t ADRESSES[] = {1, 2};            // adresses des variateurs à interroger (C0A.00)
+const uint8_t ADRESSES[] = {1};               // adresses des variateurs à interroger (C0A.00) ; {1, 2} pour les deux
 constexpr uint32_t DEBIT = 115200;            // doit valoir C0A.01 des variateurs (7 = 115200, 3 = 9600)
 constexpr uint32_t ATTENTE_REPONSE_MS = 100;  // temps laissé au variateur pour répondre
 constexpr uint32_t PERIODE_MS = 1000;         // pause entre deux tours de lecture
 constexpr uint8_t PIN_DE_RE = 2;              // DE et RE du MAX485, reliées ensemble
+
+constexpr uint8_t PIN_RX = 7;                 // RX2 du Teensy, reliée à RO (imposée par Serial2)
 
 HardwareSerialIMXRT &rs485 = Serial2;         // RX2 = broche 7, TX2 = broche 8
 
@@ -149,6 +151,15 @@ void setup()
     }
     delay(500);
     rs485.begin(DEBIT, SERIAL_8N1);           // 8 bits, sans parité, 1 bit de stop (C0A.02 = 0)
+
+    /* Broche 7 (RX2 <- RO) : résistance de tirage interne de 22 kOhm vers le 3,3 V. Quand le
+       Teensy parle (RE = 1), RO est déconnecté : elle garde alors la broche 7 à 1 (repos).
+       Serial2.begin() la met déjà, cette ligne la rend visible. Surtout pas pinMode(7, INPUT_PULLUP)
+       après begin() : il met la même résistance mais rebranche la broche en entrée simple, et
+       Serial2 ne reçoit plus rien. On ne règle donc que la résistance de la broche, comme begin(). */
+    *portControlRegister(PIN_RX) = IOMUXC_PAD_DSE(7) | IOMUXC_PAD_PKE | IOMUXC_PAD_PUE |
+                                   IOMUXC_PAD_PUS(3) | IOMUXC_PAD_HYS;   // PUS(3) = 22 kOhm vers le haut
+
     Serial.printf("\n=== Lecture des températures des variateurs (Serial2, %lu bauds, DE/RE broche %u) ===\n",
                   (unsigned long)DEBIT, (unsigned)PIN_DE_RE);
 }
