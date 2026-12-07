@@ -59,7 +59,7 @@
 
 /* ============================ RÉGLAGES ============================ */
 
-const uint8_t ADRESSES[] = {1, 2};            // adresses des variateurs du bus (C0A.00)
+const uint8_t ADRESSES[] = {1};            // adresses des variateurs du bus (C0A.00)
 constexpr uint32_t DEBIT = 115200;            // C0A.01 des variateurs (7 = 115200)
 constexpr uint8_t PIN_DE_RE = 2;              // DE et RE du MAX485, reliées ensemble
 constexpr uint32_t ATTENTE_REPONSE_MS = 100;  // temps laissé au variateur pour répondre
