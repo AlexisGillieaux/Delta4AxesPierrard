@@ -194,8 +194,8 @@ def mouvementJoint(
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
  
-    from Coords.trajectoires4Axes import jointmotangles_trapezoidal
- 
+    from Coords.trajectoires4Axes import jointmotangles_trapezoidal, verifier_cadre
+
     trajectoire, duree_s = jointmotangles_trapezoidal(
         depart,
         arrivee,
@@ -205,6 +205,7 @@ def mouvementJoint(
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
     )
+    verifier_cadre(trajectoire)  # sécurité : rien n'est envoyé si la bride sort du cadre
  
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
@@ -238,8 +239,8 @@ def mouvementLineaire(
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
  
-    from Coords.trajectoires4Axes import cartesian_trapezoidal_trajectory
- 
+    from Coords.trajectoires4Axes import cartesian_trapezoidal_trajectory, verifier_cadre
+
     trajectoire, duree_s = cartesian_trapezoidal_trajectory(
         depart,
         arrivee,
@@ -251,6 +252,7 @@ def mouvementLineaire(
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
     )
+    verifier_cadre(trajectoire)  # sécurité : rien n'est envoyé si la bride sort du cadre
  
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)

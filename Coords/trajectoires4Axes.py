@@ -183,6 +183,47 @@ def _verifier_nb_echantillons(n):
 
 
 # ============================================================================
+#                      CADRE DE TRAVAIL (SÉCURITÉ)
+# ============================================================================
+
+# Boîte que la bride ne doit jamais quitter : mm, repère de la base (x, y horizontaux,
+# z négatif sous la base). Cube de 300 mm centré sous le robot.
+# Avec la géométrie de DeltaCoord, un carré de 300 x 300 mm n'est entièrement atteignable
+# (angles des bras entre -90° et +90°) que pour z entre -230 et -530 mm : le cube occupe
+# toute cette hauteur. À réduire si la table ou un obstacle est plus haut que z = -530 mm.
+CADRE_MIN_MM = (-150.0, -150.0, -530.0)
+CADRE_MAX_MM = (150.0, 150.0, -230.0)
+
+
+def verifier_cadre(angles):
+    """Lève une ValueError si la bride sort du cadre de travail en un point de la trajectoire.
+
+    La position de la bride est recalculée à partir des angles des bras (cinématique
+    directe) : le contrôle porte sur ce que le robot fera vraiment, quel que soit le
+    type de mouvement. Un chemin articulaire peut sortir du cadre alors que son départ
+    et son arrivée sont dedans : chaque point est donc vérifié.
+    Le cadre porte sur la bride : un outil excentré peut en dépasser.
+
+    Args:
+        angles (array-like): angles [θ1, θ2, θ3] ou [θ1, θ2, θ3, θ4] en degrés,
+            un point par ligne (θ4 est ignoré : il ne déplace pas la bride)
+    """
+    q = np.atleast_2d(np.asarray(angles, dtype=float))[:, :3]
+    xyz = np.asarray(d1.DeltaForward(q)).reshape(-1, 3)
+    mini = np.asarray(CADRE_MIN_MM, dtype=float)
+    maxi = np.asarray(CADRE_MAX_MM, dtype=float)
+    tolerance = 1e-6                                           # arrondis du calcul (mm)
+    dedans = ((xyz >= mini - tolerance) & (xyz <= maxi + tolerance)).all(axis=1)   # NaN : dehors
+    if not dedans.all():
+        i = int(np.flatnonzero(~dedans)[0])
+        raise ValueError(
+            f"Trajectoire hors du cadre de travail : bride en {np.round(xyz[i], 1)} mm "
+            f"au point {i} sur {len(xyz)} (cadre : x {mini[0]:g} à {maxi[0]:g}, "
+            f"y {mini[1]:g} à {maxi[1]:g}, z {mini[2]:g} à {maxi[2]:g} mm)"
+        )
+
+
+# ============================================================================
 #                      PROFILS TRAPÉZOÏDAUX
 # ============================================================================
 

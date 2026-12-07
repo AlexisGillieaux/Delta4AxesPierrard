@@ -43,7 +43,7 @@
 
 /* ============================ RÉGLAGES ============================ */
 
-const uint8_t ADRESSES[] = {1};               // adresses des variateurs à interroger (C0A.00) ; {1, 2} pour les deux
+const uint8_t ADRESSES[] = {1,2,3};               // adresses des variateurs à interroger (C0A.00) ; {1, 2, 3} pour les trois
 constexpr uint32_t DEBIT = 115200;            // doit valoir C0A.01 des variateurs (7 = 115200, 3 = 9600)
 constexpr uint32_t ATTENTE_REPONSE_MS = 100;  // temps laissé au variateur pour répondre
 constexpr uint32_t PERIODE_MS = 1000;         // pause entre deux tours de lecture
