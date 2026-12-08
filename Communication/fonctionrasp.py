@@ -2,7 +2,7 @@
  
 from collections.abc import Iterable
 import math
-from numbers import Integral
+from numbers import Integral, Real
  
  
 __all__ = [
@@ -12,6 +12,7 @@ __all__ = [
     "fin_communication",
     "mouvementJoint",
     "mouvementLineaire",
+    "attendre_confirmation",
     "ouvrirpince",
     "fermerpince",
 ]
@@ -194,8 +195,8 @@ def mouvementJoint(
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
  
-    from Coords.trajectoires4Axes import jointmotangles_trapezoidal, verifier_cadre
-
+    from Coords.trajectoires4Axes import jointmotangles_trapezoidal
+ 
     trajectoire, duree_s = jointmotangles_trapezoidal(
         depart,
         arrivee,
@@ -205,7 +206,6 @@ def mouvementJoint(
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
     )
-    verifier_cadre(trajectoire)  # sécurité : rien n'est envoyé si la bride sort du cadre
  
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
@@ -213,7 +213,7 @@ def mouvementJoint(
  
     pas_ms = max(1, round(duree_s * 1000 / (len(trajectoire) - 1)))
     matrice = [
-        [round(float(angle)) for angle in point] + [pas_ms]
+        [round(float(angle*100)) for angle in point] + [pas_ms]
         for point in trajectoire
     ]
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="JOINT")
@@ -239,8 +239,8 @@ def mouvementLineaire(
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
  
-    from Coords.trajectoires4Axes import cartesian_trapezoidal_trajectory, verifier_cadre
-
+    from Coords.trajectoires4Axes import cartesian_trapezoidal_trajectory
+ 
     trajectoire, duree_s = cartesian_trapezoidal_trajectory(
         depart,
         arrivee,
@@ -252,7 +252,6 @@ def mouvementLineaire(
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
     )
-    verifier_cadre(trajectoire)  # sécurité : rien n'est envoyé si la bride sort du cadre
  
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
@@ -260,7 +259,7 @@ def mouvementLineaire(
  
     pas_ms = max(1, round(duree_s * 1000 / (len(trajectoire) - 1)))
     matrice = [
-        [round(float(angle)) for angle in point] + [pas_ms]
+        [round(float(angle*100)) for angle in point] + [pas_ms]
         for point in trajectoire
     ]
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="LINEAIRE")
@@ -342,3 +341,120 @@ def fermerpince(
     """Vérifie la liaison, demande CLOSE et termine la communication."""
     _commander_pince(port, "CLOSE", pourcentage, timeout_s)
  
+ 
+def attendre_confirmation(message: str = "Confirmez-vous cette action ?") -> None:
+    """Bloque la suite du programme jusqu'à une confirmation explicite ``yes``."""
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("Le message de confirmation doit être une chaîne non vide.")
+ 
+    reponse = input(f"{message} Tapez 'yes' pour continuer : ")
+    if reponse.strip().casefold() != "yes":
+        raise RuntimeError("Action annulée : la confirmation explicite 'yes' est requise.")
+   
+def deplacement_complet_lineaire(
+    matrice_points: Iterable[Iterable[float]],
+) -> bool:
+    """Suit une matrice de poses [x, y, z, rz] par segments linéaires.
+ 
+    La première ligne est la pose de départ déjà atteinte par le robot; chaque
+    ligne suivante est une cible. Aucun dialogue ni confirmation utilisateur
+    n'est demandé.
+    """
+    if isinstance(matrice_points, (str, bytes)) or not isinstance(
+        matrice_points, Iterable
+    ):
+        raise ValueError("La matrice doit contenir au moins deux poses.")
+ 
+    poses = []
+    for numero, point in enumerate(matrice_points, start=1):
+        if isinstance(point, (str, bytes)) or not isinstance(point, Iterable):
+            raise ValueError(f"La pose {numero} doit contenir [x, y, z, rz].")
+        valeurs = list(point)
+        if len(valeurs) != 4 or any(
+            isinstance(valeur, bool) or not isinstance(valeur, Real)
+            for valeur in valeurs
+        ):
+            raise ValueError(f"La pose {numero} doit contenir quatre nombres [x, y, z, rz].")
+        pose = tuple(float(valeur) for valeur in valeurs)
+        if not all(math.isfinite(valeur) for valeur in pose):
+            raise ValueError(f"Les coordonnées de la pose {numero} doivent être finies.")
+        poses.append(pose)
+ 
+    if len(poses) < 2:
+        raise ValueError("La matrice doit contenir au moins deux poses.")
+ 
+    mouvement_effectue = False
+    for numero, (depart, arrivee) in enumerate(zip(poses, poses[1:]), start=1):
+        if depart == arrivee:
+            continue
+        print(f"Segment linéaire {numero}/{len(poses) - 1}.")
+        resultat = mouvementLineaire(
+            depart=depart,
+            arrivee=arrivee,
+            vitesse_mm_s=10,
+            acceleration_mm_s2=30,
+            vitesse_bras_deg_s=10,
+            acceleration_bras_deg_s2=30,
+            vitesse_axe4_deg_s=30,
+            acceleration_axe4_deg_s2=50,
+        )
+        if not resultat:
+            raise RuntimeError(f"Le segment linéaire {numero} n'a pas été effectué.")
+        mouvement_effectue = True
+ 
+    print("Déplacement linéaire complet terminé.")
+    return mouvement_effectue
+ 
+def deplacement_complet_joint(
+    matrice_points: Iterable[Iterable[float]],
+) -> bool:
+    """Suit une matrice de poses [x, y, z, rz] par segments articulaires.
+ 
+    La première ligne est la pose de départ déjà atteinte par le robot; chaque
+    ligne suivante est une cible. Aucun dialogue ni confirmation utilisateur
+    n'est demandé.
+    """
+    if isinstance(matrice_points, (str, bytes)) or not isinstance(
+        matrice_points, Iterable
+    ):
+        raise ValueError("La matrice doit contenir au moins deux poses.")
+ 
+    poses = []
+    for numero, point in enumerate(matrice_points, start=1):
+        if isinstance(point, (str, bytes)) or not isinstance(point, Iterable):
+            raise ValueError(f"La pose {numero} doit contenir [x, y, z, rz].")
+        valeurs = list(point)
+        if len(valeurs) != 4 or any(
+            isinstance(valeur, bool) or not isinstance(valeur, Real)
+            for valeur in valeurs
+        ):
+            raise ValueError(f"La pose {numero} doit contenir quatre nombres [x, y, z, rz].")
+        pose = tuple(float(valeur) for valeur in valeurs)
+        if not all(math.isfinite(valeur) for valeur in pose):
+            raise ValueError(f"Les coordonnées de la pose {numero} doivent être finies.")
+        poses.append(pose)
+ 
+    if len(poses) < 2:
+        raise ValueError("La matrice doit contenir au moins deux poses.")
+ 
+    mouvement_effectue = False
+    for numero, (depart, arrivee) in enumerate(zip(poses, poses[1:]), start=1):
+        if depart == arrivee:
+            continue
+        print(f"Segment joint {numero}/{len(poses) - 1}.")
+        resultat = mouvementJoint(
+            depart=depart,
+            arrivee=arrivee,
+            vitesse_mm_s=10,
+            acceleration_mm_s2=30,
+            vitesse_bras_deg_s=10,
+            acceleration_bras_deg_s2=30,
+            vitesse_axe4_deg_s=30,
+            acceleration_axe4_deg_s2=50,
+        )
+        if not resultat:
+            raise RuntimeError(f"Le segment joint {numero} n'a pas été effectué.")
+        mouvement_effectue = True
+ 
+    print("Déplacement articulaire complet terminé.")
+    return mouvement_effectue

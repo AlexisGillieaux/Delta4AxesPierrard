@@ -858,6 +858,92 @@ double vitesseMaxRpm(const int32_t positions[], size_t nbPoints, size_t n, size_
     return maxi * 60000.0 / impulsionsParTour;
 }
 
+bool preparerMouvement(TypeMouvement type, const int32_t positions[], size_t nbPoints, size_t n, double pasMs,
+                       const int32_t impulsionsParTour[], uint16_t vitesseLimiteRpm, A6RSMouvement &m)
+{
+    if (n == 0 || n > A6RS_MAX_VARIATEURS || nbPoints < 2 || !(pasMs > 0.0)) {
+        return false;
+    }
+    m.type = type;
+    m.n = n;
+    m.dureeMs = (nbPoints - 1) * pasMs;
+    m.ecartMaxMs = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        m.depart[i] = positions[i];
+        m.cibles[i] = positions[(nbPoints - 1) * n + i];
+    }
+    if (type == TypeMouvement::JOINT) {
+        m.dureeSegmentMs = 0;
+        for (size_t i = 0; i < n; ++i) {
+            m.vitessesRpm[i] = vitesseMaxRpm(positions, nbPoints, n, i, pasMs, impulsionsParTour[i]);
+        }
+        return true;
+    }
+    const long dureeSegment = lround(m.dureeMs / A6RS_MAX_SEGMENTS);
+    if (dureeSegment < 1) {
+        return false;
+    }
+    m.dureeSegmentMs = static_cast<uint32_t>(dureeSegment);
+    for (size_t i = 0; i < n; ++i) {
+        finsDeSegments(positions, nbPoints, n, i, m.fins[i]);
+        /* Mêmes calculs que lancerSegments(), depuis le départ de la trajectoire */
+        int32_t points[A6RS_MAX_SEGMENTS + 1];
+        int32_t deplacements[A6RS_MAX_SEGMENTS];
+        uint16_t vitesses[A6RS_MAX_SEGMENTS];
+        double finsMs[A6RS_MAX_SEGMENTS];
+        points[0] = m.depart[i];
+        for (uint8_t k = 0; k < A6RS_MAX_SEGMENTS; ++k) {
+            points[k + 1] = m.fins[i][k];
+        }
+        const double ecart = segments(points, A6RS_MAX_SEGMENTS, impulsionsParTour[i], m.dureeSegmentMs,
+                                      vitesseLimiteRpm, deplacements, vitesses, finsMs);
+        if (ecart < 0.0) {
+            m.ecartMaxMs = -1.0;
+            return true;
+        }
+        m.ecartMaxMs = max(m.ecartMaxMs, ecart);
+        m.erreurMaxDeg = max(m.erreurMaxDeg, erreurSegments(points, A6RS_MAX_SEGMENTS, m.dureeSegmentMs, finsMs) * 360.0
+                                                 / impulsionsParTour[i]);
+    }
+    return true;
+}
+
+/* Position (impulsions) à l'instant t (ms) d'un mouvement qui passe par points[0..n] aux
+   instants temps[0..n] (croissants), en ligne droite entre deux : avant, points[0] ; après, points[n] */
+static double positionA(const int32_t points[], const double temps[], uint8_t n, double t)
+{
+    if (t <= temps[0]) {
+        return points[0];
+    }
+    for (uint8_t k = 0; k < n; ++k) {
+        if (t <= temps[k + 1]) {
+            const double duree = temps[k + 1] - temps[k];
+            const double f = (duree > 0.0) ? (t - temps[k]) / duree : 1.0;
+            return points[k] + f * (points[k + 1] - points[k]);
+        }
+    }
+    return points[n];
+}
+
+double erreurSegments(const int32_t points[], uint8_t nbSegments, uint32_t dureeSegmentMs, const double finsMs[])
+{
+    double prevus[A6RS_MAX_SEGMENTS + 1];       // instants voulus : un segment toutes les dureeSegmentMs
+    double reels[A6RS_MAX_SEGMENTS + 1];        // instants réels : vitesses entières (finsMs)
+    prevus[0] = 0.0;
+    reels[0] = 0.0;
+    for (uint8_t k = 0; k < nbSegments; ++k) {
+        prevus[k + 1] = (k + 1) * static_cast<double>(dureeSegmentMs);
+        reels[k + 1] = finsMs[k];
+    }
+    /* L'écart entre deux courbes en lignes brisées est le plus grand à l'un de leurs coins */
+    double erreur = 0.0;
+    for (uint8_t k = 0; k <= nbSegments; ++k) {
+        erreur = max(erreur, fabs(positionA(points, reels, nbSegments, prevus[k]) - points[k]));
+        erreur = max(erreur, fabs(points[k] - positionA(points, prevus, nbSegments, reels[k])));
+    }
+    return erreur;
+}
+
 }  // namespace A6RSPlanif
 
 /* =====================================================================================
@@ -1090,40 +1176,40 @@ bool A6RS::lancerTrajectoire(const uint8_t adresses[], size_t n, TypeMouvement t
     if (n == 0 || n > A6RS_MAX_VARIATEURS || nbPoints < 2 || !(pasMs > 0.0)) {
         return echec(0, "trajectoire invalide (1 à 8 moteurs, 2 points au moins, pas > 0)");
     }
-    const double dureeMs = (nbPoints - 1) * pasMs;
-    /* Sécurité : la trajectoire doit partir de là où sont les moteurs (sinon le segment 1
+    int32_t pas[A6RS_MAX_VARIATEURS];
+    for (size_t i = 0; i < n; ++i) {
+        if (!lireImpulsionsParTour(adresses[i], pas[i])) {
+            return false;
+        }
+    }
+    A6RSMouvement mouvement;
+    if (!A6RSPlanif::preparerMouvement(type, positions, nbPoints, n, pasMs, pas, vitesseLimiteRpm, mouvement)) {
+        return echec(0, "trajectoire trop courte (16 ms au moins)");
+    }
+    return lancerMouvement(adresses, n, mouvement, suivi);
+}
+
+bool A6RS::lancerMouvement(const uint8_t adresses[], size_t n, const A6RSMouvement &mouvement, A6RSSuivi &suivi)
+{
+    suivi.etat = EtatMouvement::AUCUN;
+    if (n == 0 || n > A6RS_MAX_VARIATEURS || n != mouvement.n) {
+        return echec(0, "mouvement préparé pour un autre nombre de moteurs");
+    }
+    /* Sécurité : le mouvement doit partir de là où sont les moteurs (sinon le segment 1
        d'une ligne droite ferait un saut rapide) */
     int32_t actuelles[A6RS_MAX_VARIATEURS];
     if (!lirePositions(adresses, n, actuelles)) {
         return false;
     }
     for (size_t i = 0; i < n; ++i) {
-        if (abs(actuelles[i] - positions[i]) > ecartDepartMax) {
+        if (abs(actuelles[i] - mouvement.depart[i]) > ecartDepartMax) {
             return echec(adresses[i], "le robot n'est pas au point de départ de la trajectoire");
         }
     }
-    if (type == TypeMouvement::JOINT) {
-        int32_t cibles[A6RS_MAX_VARIATEURS];
-        double vitesses[A6RS_MAX_VARIATEURS];
-        for (size_t i = 0; i < n; ++i) {
-            int32_t pas;
-            if (!lireImpulsionsParTour(adresses[i], pas)) {
-                return false;
-            }
-            cibles[i] = positions[(nbPoints - 1) * n + i];
-            vitesses[i] = A6RSPlanif::vitesseMaxRpm(positions, nbPoints, n, i, pasMs, pas);
-        }
-        return lancerArticulaire(adresses, n, cibles, dureeMs, vitesses, suivi);
+    if (mouvement.type == TypeMouvement::JOINT) {
+        return lancerArticulaire(adresses, n, mouvement.cibles, mouvement.dureeMs, mouvement.vitessesRpm, suivi);
     }
-    const long dureeSegmentMs = lround(dureeMs / A6RS_MAX_SEGMENTS);
-    if (dureeSegmentMs < 1) {
-        return echec(0, "trajectoire trop courte (16 ms au moins)");
-    }
-    int32_t fins[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS];
-    for (size_t i = 0; i < n; ++i) {
-        A6RSPlanif::finsDeSegments(positions, nbPoints, n, i, fins[i]);
-    }
-    return lancerLineaire(adresses, n, fins, static_cast<uint32_t>(dureeSegmentMs), suivi);
+    return lancerLineaire(adresses, n, mouvement.fins, mouvement.dureeSegmentMs, suivi);
 }
 
 EtatMouvement A6RS::suivreMouvement(A6RSSuivi &suivi)

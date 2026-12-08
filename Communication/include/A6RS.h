@@ -43,6 +43,25 @@ struct A6RSSuivi {
     uint32_t finUs = 0;                            // micros() de l'arrivée du dernier moteur
 };
 
+/* Robot : mouvement prêt à lancer, calculé depuis une trajectoire par
+   A6RSPlanif::preparerMouvement(). Quelques centaines d'octets au lieu de la trajectoire
+   entière : on peut en garder plusieurs en file d'attente. */
+struct A6RSMouvement {
+    TypeMouvement type = TypeMouvement::JOINT;
+    size_t n = 0;                                            // nombre de moteurs
+    int32_t depart[A6RS_MAX_VARIATEURS] = {};                // point 0 de la trajectoire (impulsions)
+    int32_t cibles[A6RS_MAX_VARIATEURS] = {};                // dernier point
+    double dureeMs = 0.0;
+    double vitessesRpm[A6RS_MAX_VARIATEURS] = {};            // JOINT : vitesse souhaitée de chaque moteur
+    int32_t fins[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS] = {};   // LINEAIRE : fins des 16 segments
+    uint32_t dureeSegmentMs = 0;                             // LINEAIRE : durée d'un segment
+    double ecartMaxMs = 0.0;   // LINEAIRE : écart de temps max dû aux tr/min entiers (le chemin
+                               // s'écarte de la droite) ; -1 : un segment dépasserait la vitesse limite
+    double erreurMaxDeg = 0.0; // LINEAIRE : plus grand écart (degrés moteur), à un même instant,
+                               // entre la position réelle d'un moteur (vitesses entières) et la
+                               // trajectoire voulue : c'est lui qui déforme la ligne
+};
+
 class A6RS {
 public:
     A6RS(HardwareSerial &port, uint8_t brocheDirection);
@@ -196,6 +215,10 @@ public:
     // trajectoire rééchantillonnée en 16 segments.
     bool lancerTrajectoire(const uint8_t adresses[], size_t n, TypeMouvement type, const int32_t positions[],
                            size_t nbPoints, double pasMs, A6RSSuivi &suivi);
+    // Lance un mouvement préparé par A6RSPlanif::preparerMouvement() (lancerTrajectoire en
+    // deux temps : préparer à la réception, lancer plus tard, par exemple depuis une file
+    // d'attente). Refusé si les moteurs ne sont pas à moins de ecartDepartMax de son départ.
+    bool lancerMouvement(const uint8_t adresses[], size_t n, const A6RSMouvement &mouvement, A6RSSuivi &suivi);
     // À appeler souvent pendant un mouvement : lit les positions des moteurs pas encore
     // arrivés, puis relâche DI6 finitionMs après la dernière arrivée. Retourne l'état :
     // EN_COURS ou FINITION tant que ce n'est pas fini, puis TERMINE ou ERREUR.
@@ -275,6 +298,16 @@ void finsDeSegments(const int32_t positions[], size_t nbPoints, size_t n, size_t
 // (la fenêtre atténue les arrondis des angles reçus au degré près)
 double vitesseMaxRpm(const int32_t positions[], size_t nbPoints, size_t n, size_t i, double pasMs,
                      int32_t impulsionsParTour);
+// Segments passant par points[0..nbSegments] : plus grand écart de position (impulsions), à un
+// même instant, entre le mouvement réel (fins réelles finsMs, données par segments()) et le
+// mouvement voulu (un segment toutes les dureeSegmentMs)
+double erreurSegments(const int32_t points[], uint8_t nbSegments, uint32_t dureeSegmentMs, const double finsMs[]);
+// Robot : calcule le mouvement à lancer pour une trajectoire positions[p * n + i] (voir
+// lancerTrajectoire), sans Modbus. false si la trajectoire est invalide (moins de 2 points,
+// pas <= 0, ligne de moins de 16 ms). En LINEAIRE, mouvement.ecartMaxMs dit à quel point les
+// tr/min entiers déforment la ligne (-1 : vitesse limite dépassée).
+bool preparerMouvement(TypeMouvement type, const int32_t positions[], size_t nbPoints, size_t n, double pasMs,
+                       const int32_t impulsionsParTour[], uint16_t vitesseLimiteRpm, A6RSMouvement &mouvement);
 }
 
 /* =====================================================================================
