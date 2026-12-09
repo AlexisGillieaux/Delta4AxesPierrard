@@ -54,14 +54,16 @@
 
 /* ============================ RÉGLAGES ============================ */
 
-/* Axes : 1 à 3 = bras, 4 = rotation du plateau. Mettre NB_AXES = 4 quand le moteur 4 est
-   branché et réglé : d'ici là, la 4e colonne de la matrice (θ4) est ignorée. */
+/* Axes 1 à 3 = bras, variateurs A6-RS (bus RS485, bibliothèque A6RS). Le 4e axe (rotation
+   du plateau) et la pince sont des servos DYNAMIXEL XC330-M181-T : autre bus (TTL demi-duplex),
+   autre protocole (Dynamixel 2.0), 4096 pas par tour. Ils ne sont pas encore pilotés : la 4e
+   colonne de la matrice (θ4) est ignorée, et OPEN/CLOSE ne bougent rien. */
 constexpr size_t NB_AXES = 3;
-const uint8_t ADRESSES[4] = {1, 2, 3, 4};                        // C0A.00 de chaque variateur
-const int32_t ZERO_PAS[4] = {5000, 5000, 5000, 5000};            // position à θ = 0
-const int8_t SENS[4] = {1, 1, 1, 1};                             // +1 : θ augmente avec la position
-const double ANGLE_MIN_DEG[4] = {-40.0, -40.0, -40.0, -170.0};   // butées logicielles (à adapter)
-const double ANGLE_MAX_DEG[4] = {95.0, 95.0, 95.0, 170.0};    // bras pendants au repos : 90°
+const uint8_t ADRESSES[NB_AXES] = {1, 2, 3};                     // C0A.00 de chaque variateur
+const int32_t ZERO_PAS[NB_AXES] = {5000, 5000, 5000};            // position à θ = 0 (bras horizontal)
+const int8_t SENS[NB_AXES] = {1, 1, 1};                          // +1 : θ augmente avec la position
+const double ANGLE_MIN_DEG[NB_AXES] = {-40.0, -40.0, -40.0};     // butées logicielles (à adapter)
+const double ANGLE_MAX_DEG[NB_AXES] = {95.0, 95.0, 95.0};        // bras pendants au repos : 90°
 constexpr double VITESSE_MAX_DEG_S = 90.0;      // vitesse max d'un axe dans une matrice (= 15 tr/min)
 constexpr uint16_t VITESSE_LIMITE_RPM = 15;     // la même limite, pour la bibliothèque
 constexpr double ERREUR_LIGNE_MAX_DEG = 2.0;    // ligne refusée si un moteur s'écarte de plus de 2°
@@ -95,7 +97,7 @@ HardwareSerialIMXRT &raspberry = Serial1;
 
 /* ================================================================== */
 
-static_assert(NB_AXES >= 3 && NB_AXES <= 4, "3 bras, plus le moteur 4 s'il est branché");
+static_assert(NB_AXES == 3, "3 bras sur les variateurs A6-RS ; l'axe 4 est un Dynamixel, sur un autre bus");
 
 A6RS bus(Serial2, PIN_DE_RE);
 A6RSSuivi suivi;                                // mouvement en cours
@@ -105,7 +107,7 @@ enum class EtatRobot : uint8_t { DEMARRAGE, PRET, DEFAUT };
 EtatRobot etat = EtatRobot::DEMARRAGE;
 char raison[128] = "demarrage";                 // pourquoi le robot n'est pas PRET
 char erreurASignaler[128] = "";                 // échec d'un mouvement, dit au prochain PING
-int32_t pasParTour[4] = {};                     // C00.02 de chaque variateur
+int32_t pasParTour[NB_AXES] = {};               // C00.02 de chaque variateur
 uint32_t dernierControleMs = 0;
 uint32_t derniereRepriseMs = 0;
 
@@ -499,8 +501,8 @@ void ajouterPoint(const char *texte)
         positions[rx.nbPoints * NB_AXES + a] =
             A6RSPlanif::impulsionsDepuisAngle(angle, ZERO_PAS[a], SENS[a], pasParTour[a]);
     }
-    if (NB_AXES < 4 && v[3] != 0) {
-        rx.axe4Ignore = true;
+    if (v[3] != 0) {
+        rx.axe4Ignore = true;                   // θ4 : servo Dynamixel, pas encore piloté
     }
     rx.nbPoints++;
 }
@@ -610,7 +612,7 @@ void terminerMatrice(Source source)
         journal("   Ligne : ecart max d'un moteur %.2f deg (tr/min entiers)", m.erreurMaxDeg);
     }
     if (rx.axe4Ignore) {
-        journal("   (moteur 4 pas branche : colonne 4 ignoree)");
+        journal("   (axe 4 = servo Dynamixel, pas encore pilote : colonne 4 ignoree)");
     }
     if (!enMouvement() && fileTaille == 0) {
         if (!bus.lancerMouvement(ADRESSES, NB_AXES, m, suivi)) {
@@ -636,10 +638,11 @@ void terminerMatrice(Source source)
 
 /* ------------------------- Pince ------------------------- */
 
-/* À compléter quand la pince sera branchée : pour l'instant, rien ne bouge */
+/* La pince est un servo Dynamixel XC330 (bus TTL, protocole 2.0) : pas encore piloté, rien ne bouge */
 bool commanderPince(bool ouvrir, long pourcentage)
 {
-    journal("   Pince : %s %ld %% (pas de pince branchee : rien ne bouge)", ouvrir ? "OPEN" : "CLOSE", pourcentage);
+    journal("   Pince : %s %ld %% (servo Dynamixel pas encore pilote : rien ne bouge)", ouvrir ? "OPEN" : "CLOSE",
+            pourcentage);
     return true;
 }
 

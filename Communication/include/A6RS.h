@@ -322,20 +322,23 @@ bool preparerMouvement(TypeMouvement type, const int32_t positions[], size_t nbP
    Exemple pour main.cpp avec le protocole de Communication/fonctionrasp.py (non testé sur
    le robot) :
 
-     // const uint8_t MOTEURS[] = {1, 2, 3, 4};             // adresses des variateurs (C0A.00)
-     // const int32_t ZERO[] = {5000, 5000, 5000, 5000};    // impulsions à θ = 0 (bras horizontal)
-     // const int8_t SENS[] = {1, 1, 1, 1};                 // +1 si θ augmente avec la position
-     // DMAMEM int32_t positions[9999 * 4];                 // matrice reçue, en impulsions
+     // Seuls les 3 bras sont des variateurs A6-RS. L'axe 4 (rotation du plateau) et la pince
+     // sont des servos Dynamixel XC330 (autre bus, autre protocole) : pas dans cette bibliothèque.
+     // const uint8_t MOTEURS[] = {1, 2, 3};                // adresses des variateurs (C0A.00)
+     // const int32_t ZERO[] = {5000, 5000, 5000};          // impulsions à θ = 0 (bras horizontal)
+     // const int8_t SENS[] = {1, 1, 1};                    // +1 si θ augmente avec la position
+     // DMAMEM int32_t positions[9999 * 3];                 // matrice reçue, en impulsions
      // A6RSSuivi suivi;
      //
-     // setup() :  busMoteurs.begin(); busMoteurs.preparerRobot(MOTEURS, 4);
+     // setup() :  busMoteurs.begin(); busMoteurs.preparerRobot(MOTEURS, 3);
      //
-     // Pour chaque ligne "θ1 θ2 θ3 θ4 duree_ms" (point p) entre START_MATRIX et END_MATRIX :
-     //     for (size_t i = 0; i < 4; i++)
-     //         positions[p * 4 + i] = A6RSPlanif::impulsionsDepuisAngle(angle[i], ZERO[i], SENS[i], 10000);
+     // Pour chaque ligne "θ1 θ2 θ3 θ4 duree_ms" (point p, angles en centièmes de degré) entre
+     // START_MATRIX et END_MATRIX :
+     //     for (size_t i = 0; i < 3; i++)
+     //         positions[p * 3 + i] = A6RSPlanif::impulsionsDepuisAngle(angle[i] / 100.0, ZERO[i], SENS[i], 10000);
      //
      // À END_MATRIX (type : TYPE JOINT ou TYPE LINEAIRE reçu avant START_MATRIX) :
-     //     bool ok = busMoteurs.lancerTrajectoire(MOTEURS, 4, type, positions, nbPoints, duree_ms, suivi);
+     //     bool ok = busMoteurs.lancerTrajectoire(MOTEURS, 3, type, positions, nbPoints, duree_ms, suivi);
      //     Serial1.println(ok ? "MATRIX_DONE" : "ERROR");  // TOUT DE SUITE : le Python n'attend que 2 s
      //
      // loop() :  lire Serial1, puis
