@@ -101,11 +101,13 @@ Le nom du fichier (espace et parenthèses) interdit `import` : `delta_transform.
 
 | Paramètre | Valeur | Signification |
 |-----------|--------|---------------|
-| `R_BASE` | 200 mm | Rayon du cercle des moteurs |
-| `W_BASE` | 100 mm | Rayon de la base du triangle formé par les moteurs |
-| `R_PLAT` | 40 mm | Rayon de la plateforme |
-| `L_BRAS` | 200 mm | Longueur des bras moteurs |
-| `L_BARRE` | 430 mm | Longueur des bras parallèles |
+| `W_BASE` | 200 mm | Distance du centre du robot à l'axe d'un moteur (mesurée) |
+| `R_BASE` | 400 mm | `2 × W_BASE` : coins du triangle de la base (dessin seulement) |
+| `R_PLAT` | 50 mm | Distance du centre de la plateforme à un point d'attache (mesurée) |
+| `L_BRAS` | 200 mm | Longueur des bras moteurs (mesurée) |
+| `L_BARRE` | 450 mm | Longueur des bras parallèles, centre à centre des rotules (mesurée) |
+
+Les mêmes valeurs sont dans `Communication/src/main.cpp` et `test_joint.cpp` : les changer ensemble.
 
 ### Trajectoires 4 axes (`trajectoires4Axes.py`)
 

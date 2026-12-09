@@ -188,11 +188,12 @@ def _verifier_nb_echantillons(n):
 
 # Boîte que la bride ne doit jamais quitter : mm, repère de la base (x, y horizontaux,
 # z négatif sous la base). Le même cadre que src/main.cpp du Teensy.
-# Il n'est pas atteignable partout (butées des bras du Teensy : -40° à 95°) : carré de
-# ±200 mm entier pour z de -325 à -475 mm ; ±145 mm à -300 ; ±185 à -500, ±145 à -550,
-# ±80 à -600. Hors de ça, le Teensy refuse les points (butées des bras).
-CADRE_MIN_MM = (-200.0, -200.0, -600.0)
-CADRE_MAX_MM = (200.0, 200.0, -300.0)
+# Il n'est pas atteignable partout (butées des bras du Teensy : -40° à 95°, géométrie
+# mesurée) : carré ±200 mm entier pour z de -318 à -379 mm ; ±150 de -308 à -491 ;
+# ±100 de -288 à -557 ; ±50 de -255 à -601 ; centre de -204 à -629. Hors de ça, le
+# Teensy refuse les points (butées des bras). Bras horizontaux (homing) : z = -282,8.
+CADRE_MIN_MM = (-250.0, -250.0, -600.0)
+CADRE_MAX_MM = (250.0, 250.0, -250.0)
 
 
 def verifier_cadre(angles):

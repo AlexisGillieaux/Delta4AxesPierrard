@@ -35,10 +35,11 @@ OUTIL_CRAYON = [30, 0, -80]
 OUTIL_CENTRE = [0, 0, -100]
 OUTIL_FORT_DECALAGE = [-40, 25, -60]
 
-# Table 400 mm sous la base, tournée de 15° autour de Z. Format [x, y, z, rz].
-USER_TABLE = [20, -30, -400, 15]
+# Table 450 mm sous la base, tournée de 15° autour de Z. Format [x, y, z, rz].
+# (400 avant la géométrie mesurée du 09/12/2026 : le plateau monte moins haut hors du centre)
+USER_TABLE = [20, -30, -450, 15]
 # Zone surélevée sur la table, tournée dans l'autre sens.
-USER_ZONE = [60, 40, -390, -35]
+USER_ZONE = [60, 40, -440, -35]
 
 IDENT = RigidTransform.identity(1)
 
@@ -388,7 +389,7 @@ def test_poses4_et_repere_identite():
 
 def test_trajectoires_sans_reperes_inchangees():
     """Sans repères (None = identité), les trajectoires de trajectoires4Axes sont celles de la cinématique brute."""
-    p0, p1 = [-200, 200, -200, 0], [175, -250, -350, 180]
+    p0, p1 = [-150, 150, -330, 0], [150, -200, -420, 180]   # atteignables avec la géométrie mesurée
 
     traj, duree = tr.cartesian_trapezoidal_trajectory(p0, p1, v_max_mm_s=200.0, a_max_mm_s2=500.0, dt=0.01)
     ident, _ = tr.cartesian_trapezoidal_trajectory(p0, p1, v_max_mm_s=200.0, a_max_mm_s2=500.0, dt=0.01,

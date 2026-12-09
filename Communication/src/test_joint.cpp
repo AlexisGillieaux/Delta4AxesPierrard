@@ -59,12 +59,13 @@ constexpr int32_t BOUGE_PAS = 20;             // go refusé si un bras a bougé 
 constexpr int32_t TOLERANCE_PAS = 25;         // "arrivé" à moins de 25 pas (0,9°) de la cible
 constexpr uint32_t DELAI_ARRIVEE_MS = 6000;   // laissé après la durée prévue (fin lente, réglage mou)
 
-/* Géométrie du robot (mm), comme Coords/DeltaCoord_fixed (1).py */
-constexpr double W_BASE = 100.0;              // R_BASE / 2
-constexpr double R_PLAT = 40.0;
-constexpr double W_PLAT = 20.0;               // R_PLAT / 2
-constexpr double L_BRAS = 200.0;
-constexpr double L_BARRE = 430.0;
+/* Géométrie du robot (mm), mesurée sur le robot le 09/12/2026, comme main.cpp et
+   Coords/DeltaCoord_fixed (1).py */
+constexpr double W_BASE = 200.0;              // centre du robot -> axe d'un moteur (perpendiculaire)
+constexpr double R_PLAT = 50.0;               // centre du plateau -> axe des 2 rotules du bas d'une paire
+constexpr double W_PLAT = R_PLAT / 2;
+constexpr double L_BRAS = 200.0;              // axe du moteur -> axe des 2 rotules du haut
+constexpr double L_BARRE = 450.0;             // centre à centre des rotules d'une barre
 
 /* ================================================================== */
 

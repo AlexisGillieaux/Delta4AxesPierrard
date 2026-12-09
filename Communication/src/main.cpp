@@ -116,7 +116,7 @@ constexpr size_t CHEMIN_MAX = 200;              // points du chemin demandé gar
 constexpr size_t ECHANTILLONS_LIGNE = 1000;     // instants où la bride réelle est calculée
 
 /* HOMING : position de référence des bras et allure du mouvement (comme test_joint) */
-const double HOMING_DEG[NB_AXES] = {0.0, 0.0, 0.0};   // bras horizontaux : bride à z = -342,5 mm
+const double HOMING_DEG[NB_AXES] = {0.0, 0.0, 0.0};   // bras horizontaux : bride à z = -282,8 mm
 constexpr double HOMING_VITESSE_DEG_S = 20.0;   // 20°/s = 3,3 tr/min
 constexpr double HOMING_ACCEL_DEG_S2 = 40.0;
 constexpr double HOMING_DUREE_MIN_S = 0.5;
@@ -125,18 +125,20 @@ constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
 constexpr uint32_t PERIODE_LIVE_MS = 200;       // affichage en continu sur le PC (5 lignes/s)
 
 /* Cadre de travail de la bride (mm, repère de la base), comme trajectoires4Axes.py */
-/* Le cadre n'est pas atteignable partout (butées des bras -40° à 95°) : carré ±250 mm entier de
-   z = -600 à -250. Hors de ça, les
-   points sont refusés par les butées (ERROR_ANGLE_HORS_BUTEES). */
+/* Le cadre n'est pas atteignable partout (butées des bras -40° à 95°, géométrie mesurée) :
+   carré ±200 mm entier de z = -318 à -379 ; ±150 de -308 à -491 ; ±100 de -288 à -557 ;
+   ±50 de -255 à -601 ; centre de -204 à -629. Le carré ±250 n'est jamais atteignable en
+   entier. Hors de ça, les points sont refusés par les butées (ERROR_ANGLE_HORS_BUTEES). */
 const double CADRE_MIN_MM[3] = {-250.0, -250.0, -600.0};
 const double CADRE_MAX_MM[3] = {250.0, 250.0, -250.0};
 
-/* Géométrie du robot (mm), comme Coords/DeltaCoord_fixed (1).py */
-constexpr double W_BASE = 100.0;
-constexpr double R_PLAT = 40.0;
-constexpr double W_PLAT = 20.0;
-constexpr double L_BRAS = 200.0;
-constexpr double L_BARRE = 430.0;
+/* Géométrie du robot (mm), mesurée sur le robot le 09/12/2026, la même que dans
+   Coords/DeltaCoord_fixed (1).py (le Raspberry calcule les angles avec, le Teensy les vérifie) */
+constexpr double W_BASE = 200.0;                // centre du robot -> axe d'un moteur (perpendiculaire)
+constexpr double R_PLAT = 50.0;                 // centre du plateau -> axe des 2 rotules du bas d'une paire
+constexpr double W_PLAT = R_PLAT / 2;
+constexpr double L_BRAS = 200.0;                // axe du moteur -> axe des 2 rotules du haut
+constexpr double L_BARRE = 450.0;               // centre à centre des rotules d'une barre
 
 constexpr uint32_t DEBIT_PI = 115200;
 constexpr uint32_t DEBIT_VARIATEURS = 115200;

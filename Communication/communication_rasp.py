@@ -25,14 +25,14 @@ A_MAX_MM_S2 = 600.0
 MAX_ECHANTILLONS = 2_000_000
 
 # Géométrie et cinématique reprises de DeltaCoord_fixed (1).py.
-R_BASE = 200                    # Rayon du cercle sur lequel sont les moteurs
-W_BASE = R_BASE / 2             # Rayon de la base du triangle équilatéral formé par les moteurs
-S_BASE = R_BASE * 3 / sqrt(3)   # Côté du triangle équilatéral inscrit dans ce cercle
-R_PLAT = 40                     # Rayon de la plateforme (distance du centre à un point d'attache)
+W_BASE = 200                    # Distance du centre du robot à l'axe d'un moteur (mesurée le 09/12/2026)
+R_BASE = 2 * W_BASE             # Rayon du cercle passant par les coins du triangle de la base
+S_BASE = R_BASE * 3 / sqrt(3)   # Côté de ce triangle
+R_PLAT = 50                     # Distance du centre de la plateforme à un point d'attache
 W_PLAT = R_PLAT / 2             # Rayon de la base du triangle équilatéral formé par les points d'attache
 S_PLAT = R_PLAT * 3 / sqrt(3)   # Côté du triangle équilatéral inscrit dans le cercle de la plateforme
 L_BRAS = 200                    # Longueur des bras moteurs
-L_BARRE = 430                   # Longueur des bras parallèles (extrémité du bras moteur -> point d'attache)
+L_BARRE = 450                   # Longueur des bras parallèles (centre à centre des rotules)
 
 
 def rotate(x, y, angle_deg):

@@ -20,14 +20,16 @@ import numpy as np
 # Une seule définition, utilisée par la cinématique inverse, la cinématique
 # directe et la visualisation.
 
-R_BASE = 200                    # Rayon du cercle sur lequel sont les moteurs
-W_BASE = R_BASE / 2             # Rayon de la base du triangle équilatéral formé par les moteurs
-S_BASE = R_BASE * 3 / sqrt(3)   # Côté du triangle équilatéral inscrit dans ce cercle
-R_PLAT = 40                     # Rayon de la plateforme (distance du centre à un point d'attache)
+# Mesurée sur le robot le 09/12/2026. Les mêmes valeurs sont dans Communication/src/main.cpp
+# et test_joint.cpp (le Teensy vérifie avec les angles calculés ici) : changer les trois ensemble.
+W_BASE = 200                    # Distance du centre du robot à l'axe d'un moteur (perpendiculaire à l'axe)
+R_BASE = 2 * W_BASE             # Rayon du cercle passant par les coins du triangle de la base (dessin seulement)
+S_BASE = R_BASE * 3 / sqrt(3)   # Côté de ce triangle
+R_PLAT = 50                     # Distance du centre de la plateforme à un point d'attache (axe des 2 rotules du bas)
 W_PLAT = R_PLAT / 2             # Rayon de la base du triangle équilatéral formé par les points d'attache
 S_PLAT = R_PLAT * 3 / sqrt(3)   # Côté du triangle équilatéral inscrit dans le cercle de la plateforme
-L_BRAS = 200                    # Longueur des bras moteurs
-L_BARRE = 430                   # Longueur des bras parallèles (extrémité du bras moteur -> point d'attache)
+L_BRAS = 200                    # Longueur des bras moteurs (axe du moteur -> axe des 2 rotules du haut)
+L_BARRE = 450                   # Longueur des bras parallèles (centre à centre des rotules)
 
 
 def rotate(x, y, angle_deg):
