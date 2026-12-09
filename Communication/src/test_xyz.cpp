@@ -31,7 +31,7 @@
  * Le couple n'est plus coupé qu'au démarrage, par la commande OFF, ou en cas d'erreur.
  *
  * Pour le robot final, la même chose se fera par Serial1 (Raspberry Pi) au lieu de
- * Serial (USB).
+ * liaisonCommande (USB).
  *
  * Réglages au panneau de chaque variateur (le reste est écrit par le programme) :
  *   C0A.00 = son adresse (1, 2), C0A.01 = 7 (115200), C0A.02 = 0, C0A.05 = 0, C0A.06 = 0,
@@ -44,6 +44,8 @@
 
 #include <Arduino.h>
 #include <ctype.h>
+
+extern Stream& liaisonCommande;
 
 /* ============================ RÉGLAGES ============================ */
 
@@ -122,19 +124,38 @@ bool transaction(uint8_t *req, size_t lenReq, uint8_t *rep, size_t lenRep)
         }
     }
 
+    const bool reponseValide = n == lenRep && rep[0] == req[0]
+        && crc16(rep, lenRep - 2) == (uint16_t)(rep[lenRep - 2] | (rep[lenRep - 1] << 8));
+#ifdef COMMANDES_UART_RASP
+    if (Serial) {
+        Serial.printf("RS485 RX variateur %u registre 0x%02X%02X :", req[0], req[2], req[3]);
+        for (size_t i = 0; i < n; ++i) {
+            Serial.printf(" %02X", rep[i]);
+        }
+        if (n == 0) {
+            Serial.print(" aucune reponse");
+        } else if (n < lenRep) {
+            Serial.printf(" (incomplete, %u/%u octets)", (unsigned)n, (unsigned)lenRep);
+        } else if (!reponseValide) {
+            Serial.print(" (adresse ou CRC invalide)");
+        } else if (rep[1] & 0x80) {
+            Serial.printf(" (exception Modbus %u)", rep[2]);
+        }
+        Serial.println();
+    }
+#endif
     if (n < lenRep) {
-        Serial.printf("   Variateur %u : pas de réponse (registre 0x%02X%02X)\n",
+        liaisonCommande.printf("   Variateur %u : pas de réponse (registre 0x%02X%02X)\n",
                       req[0], req[2], req[3]);
         return false;
     }
-    if (rep[0] != req[0]
-        || crc16(rep, lenRep - 2) != (uint16_t)(rep[lenRep - 2] | (rep[lenRep - 1] << 8))) {
-        Serial.printf("   Variateur %u : réponse abîmée (registre 0x%02X%02X)\n",
+    if (!reponseValide) {
+        liaisonCommande.printf("   Variateur %u : réponse abîmée (registre 0x%02X%02X)\n",
                       req[0], req[2], req[3]);
         return false;
     }
     if (rep[1] & 0x80) {
-        Serial.printf("   Variateur %u : refusé, code %u (registre 0x%02X%02X)\n",
+        liaisonCommande.printf("   Variateur %u : refusé, code %u (registre 0x%02X%02X)\n",
                       req[0], rep[2], req[2], req[3]);
         return false;
     }
@@ -207,7 +228,7 @@ void afficherEtats(const uint16_t etat[NB_MOTEURS])
 {
     for (size_t i = 0; i < NB_MOTEURS; i++) {
         if (etat[i] != 2) {
-            Serial.printf("   Moteur %u pas en marche : U41.0A = %u (3 = défaut, voir l'afficheur)\n",
+            liaisonCommande.printf("   Moteur %u pas en marche : U41.0A = %u (3 = défaut, voir l'afficheur)\n",
                           ADRESSES[i], etat[i]);
         }
     }
@@ -216,11 +237,11 @@ void afficherEtats(const uint16_t etat[NB_MOTEURS])
 /* Coupe tous les moteurs (S-OFF) : ils peuvent alors être tournés à la main */
 bool couper()
 {
-    Serial.println("   Coupure (S-OFF) des moteurs");
+    liaisonCommande.println("   Coupure (S-OFF) des moteurs");
     bool ok = true;
     for (uint8_t adresse : ADRESSES) {
         if (!ecrire16(adresse, 0x0411, 0)) {  // C04.11 = 0 : DI5 (S-ON) inactive
-            Serial.printf("   COUPURE NON CONFIRMÉE : coupez l'alimentation du variateur %u !\n", adresse);
+            liaisonCommande.printf("   COUPURE NON CONFIRMÉE : coupez l'alimentation du variateur %u !\n", adresse);
             ok = false;
         }
     }
@@ -235,7 +256,7 @@ bool lirePasParTour(size_t i)
         return false;
     }
     if (pasParTour[i] <= 0) {
-        Serial.printf("   Variateur %u : C00.02 = 0, il utilise le réducteur électronique, non géré ici.\n",
+        liaisonCommande.printf("   Variateur %u : C00.02 = 0, il utilise le réducteur électronique, non géré ici.\n",
                       ADRESSES[i]);
         return false;
     }
@@ -253,7 +274,7 @@ bool passeParZero(size_t i, int32_t depart, int32_t pos)
     if (floor(depart / n) == floor(pos / n)) {
         return false;
     }
-    Serial.printf("   Moteur %u : ce mouvement passerait par le 0 du codeur (%ld -> %ld pas, %ld pas par "
+    liaisonCommande.printf("   Moteur %u : ce mouvement passerait par le 0 du codeur (%ld -> %ld pas, %ld pas par "
                   "tour) : refusé.\n   Tapez off, tournez ce moteur à la main d'environ un demi-tour, "
                   "puis z.\n",
                   ADRESSES[i], (long)depart, (long)pos, (long)pasParTour[i]);
@@ -296,6 +317,8 @@ bool ecrireSegments(size_t i)
     if (!(lire16(adresse, 0x1100, lu1100) && lire16(adresse, 0x1101, lu1101))) {
         return false;
     }
+    if (lu1100 != planification || lu1101 != relatif) {
+        liaisonCommande.printf("   Variateur %u : écriture acceptée mais relu C11.00 = %u, C11.01 = %u\n",
     if (lu1100 != 4 || lu1101 != 1) {
         Serial.printf("   Variateur %u : écriture acceptée mais relu C11.00 = %u, C11.01 = %u\n",
                       adresse, lu1100, lu1101);
@@ -316,7 +339,7 @@ bool configurer(size_t i)
         return false;
     }
     if (stockage != 0 || ordreMots != 0) {
-        Serial.printf("   Réglez au panneau du variateur %u C0A.05 = 0 (lu : %u) et C0A.06 = 0 (lu : %u).\n",
+        liaisonCommande.printf("   Réglez au panneau du variateur %u C0A.05 = 0 (lu : %u) et C0A.06 = 0 (lu : %u).\n",
                       adresse, stockage, ordreMots);
         return false;
     }
@@ -342,6 +365,22 @@ bool configurer(size_t i)
 bool assurerMarche()
 {
     uint16_t etat[NB_MOTEURS] = {};
+    if (sousCouple && modeActuel != AUCUN && modeActuel != mode) {
+        liaisonCommande.println("   ESSAI : changement de mode sans couper le couple (S-ON gardé)");
+        bool accepte = true;
+        for (size_t i = 0; i < NB_MOTEURS && accepte; i++) {
+            accepte = ecrireMode(i, mode);
+        }
+        if (accepte) {
+            modeActuel = mode;
+            liaisonCommande.println("   RÉSULTAT : changement de mode ACCEPTÉ SOUS COUPLE "
+                           "(le mouvement qui suit dira s'il est vraiment appliqué)");
+        } else {
+            liaisonCommande.println("   RÉSULTAT : changement de mode REFUSÉ sous couple");
+            modeActuel = AUCUN;               // état des variateurs incertain : tout réécrire
+        }
+    }
+    if (sousCouple && modeActuel == mode) {
     if (sousCouple) {
         if (tousEnMarche(etat)) {
             return true;
@@ -350,6 +389,10 @@ bool assurerMarche()
         couper();
         return false;
     }
+    liaisonCommande.printf("   Configuration des variateurs pour %s%s\n",
+                  mode == MODE_PP ? "un mouvement articulaire" : "une ligne droite",
+                  sousCouple ? " : COUPLE COUPÉ UN INSTANT" : "");
+    modeActuel = AUCUN;                       // tant que la configuration n'est pas finie
     Serial.println("   Réglage des variateurs (segments), puis mise sous couple");
     for (size_t i = 0; i < NB_MOTEURS; i++) {
         if (!configurer(i)) {
@@ -396,7 +439,7 @@ bool horsLimites(size_t i, double angle)
     if (angle >= ANGLE_MIN_DEG && angle <= ANGLE_MAX_DEG) {
         return false;
     }
-    Serial.printf("   Moteur %u : %.2f° hors des butées [%.0f°, %.0f°] : refusé.\n",
+    liaisonCommande.printf("   Moteur %u : %.2f° hors des butées [%.0f°, %.0f°] : refusé.\n",
                   ADRESSES[i], angle, ANGLE_MIN_DEG, ANGLE_MAX_DEG);
     return true;
 }
@@ -450,7 +493,7 @@ bool planifier(int32_t d, double T, double vSouhaitee, int32_t pas, uint16_t &v,
         vChoisie = 1;
     }
     if (vChoisie > VITESSE_LIMITE_RPM) {
-        Serial.printf("   Vitesse nécessaire %ld tr/min > VITESSE_LIMITE_RPM (%u)\n",
+        liaisonCommande.printf("   Vitesse nécessaire %ld tr/min > VITESSE_LIMITE_RPM (%u)\n",
                       vChoisie, VITESSE_LIMITE_RPM);
         return false;
     }
@@ -459,7 +502,7 @@ bool planifier(int32_t d, double T, double vSouhaitee, int32_t pas, uint16_t &v,
     uint32_t rMax = 65535;
     if (dureeProfil(d, v, rMax, pas) <= T) {
         rampe = rMax;
-        Serial.println("   Attention : rampe maximale atteinte, ce moteur arrivera en avance.");
+        liaisonCommande.println("   Attention : rampe maximale atteinte, ce moteur arrivera en avance.");
         return true;
     }
     while (rMax - rMin > 1) {                 // la durée augmente avec la rampe : dichotomie
@@ -500,7 +543,7 @@ double planifierSegments(const int32_t pos[NB_SEGMENTS + 1], int32_t pas, uint32
             const bool garderBas = fabs(finBas - finPrevue) <= fabs(finHaut - finPrevue);
             const long v = garderBas ? vBas : vHaut;
             if (v > VITESSE_LIMITE_RPM) {
-                Serial.printf("   Segment %u : %ld tr/min > VITESSE_LIMITE_RPM (%u)\n",
+                liaisonCommande.printf("   Segment %u : %ld tr/min > VITESSE_LIMITE_RPM (%u)\n",
                               (unsigned)(k + 1), v, VITESSE_LIMITE_RPM);
                 return -1.0;
             }
@@ -554,10 +597,10 @@ void afficherArrivees(const int32_t cible[NB_MOTEURS], const double arrivee[NB_M
         int32_t finale = 0;
         lire32(ADRESSES[i], 0x4016, finale);
         if (arrivee[i] < 0.0) {
-            Serial.printf("   Moteur %u PAS ARRIVÉ : %.2f° au lieu de %.2f°\n",
+            liaisonCommande.printf("   Moteur %u PAS ARRIVÉ : %.2f° au lieu de %.2f°\n",
                           ADRESSES[i], angleDe(i, finale), angleDe(i, cible[i]));
         } else {
-            Serial.printf("   Moteur %u arrivé après %.0f ms (prévu %.0f ms), écart final %+ld pas\n",
+            liaisonCommande.printf("   Moteur %u arrivé après %.0f ms (prévu %.0f ms), écart final %+ld pas\n",
                           ADRESSES[i], arrivee[i], prevuMs, (long)(finale - cible[i]));
         }
     }
@@ -574,7 +617,7 @@ bool commandeZ(const double angle[NB_MOTEURS])
     }
     for (size_t i = 0; i < NB_MOTEURS; i++) {
         zeroPas[i] = pos[i] - SENS[i] * (int32_t)lround(angle[i] * pasParTour[i] / 360.0);
-        Serial.printf("   Moteur %u : position %ld pas = %.2f°\n", ADRESSES[i], (long)pos[i], angle[i]);
+        liaisonCommande.printf("   Moteur %u : position %ld pas = %.2f°\n", ADRESSES[i], (long)pos[i], angle[i]);
     }
     return true;
 }
@@ -585,7 +628,7 @@ bool commandeZ(const double angle[NB_MOTEURS])
 bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
 {
     if (!(T > 0.0 && a > 0.0)) {
-        Serial.println("   T et a doivent être > 0");
+        liaisonCommande.println("   T et a doivent être > 0");
         return false;
     }
     for (size_t i = 0; i < NB_MOTEURS; i++) {
@@ -619,7 +662,7 @@ bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
         if (!planifier(d, T * 1000.0, vCroisiere / 6.0, pasParTour[i], vitesse[i], rampe[i])) {
             return false;
         }
-        Serial.printf("   Moteur %u : %.2f° -> %.2f°, croisière %.2f °/s -> %u tr/min, rampes %lu ms\n",
+        liaisonCommande.printf("   Moteur %u : %.2f° -> %.2f°, croisière %.2f °/s -> %u tr/min, rampes %lu ms\n",
                       ADRESSES[i], angleDe(i, depart[i]), angle[i], vCroisiere, vitesse[i],
                       (unsigned long)rampe[i]);
     }
@@ -674,7 +717,7 @@ bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
 bool commandeL(double dt, const double angle[NB_SEGMENTS][NB_MOTEURS])
 {
     if (!(dt >= 1.0 && dt <= 60000.0)) {
-        Serial.println("   dt doit être entre 1 et 60000 ms");
+        liaisonCommande.println("   dt doit être entre 1 et 60000 ms");
         return false;
     }
     const uint32_t dureeSeg = (uint32_t)lround(dt);
@@ -711,7 +754,7 @@ bool commandeL(double dt, const double angle[NB_SEGMENTS][NB_MOTEURS])
         if (ecart < 0.0) {
             return false;
         }
-        Serial.printf("   Moteur %u : %.2f° -> %.2f° en %u segments, écart de temps max dû aux "
+        liaisonCommande.printf("   Moteur %u : %.2f° -> %.2f° en %u segments, écart de temps max dû aux "
                       "tr/min entiers %.0f ms\n",
                       ADRESSES[i], angleDe(i, depart[i]), angle[NB_SEGMENTS - 1][i],
                       (unsigned)NB_SEGMENTS, ecart);
@@ -764,7 +807,7 @@ bool lireNombres(char *&p, double valeurs[], size_t n)
     for (size_t k = 0; k < n; k++) {
         char *fin = nullptr;
         valeurs[k] = strtod(p, &fin);
-        if (fin == p) {
+        if (fin == p || !isfinite(valeurs[k]) || (*fin != '\0' && *fin != ' ')) {
             return false;
         }
         p = fin;
@@ -796,88 +839,109 @@ bool executer(char *ligne)
         ok = true;
     } else if (strcmp(mot, "OFF") == 0) {
         lu = true;
-        ok = couper();
+        ok = *p == '\0' && couper();
     } else if (strcmp(mot, "Z") == 0) {
         double angle[NB_MOTEURS];
         lu = lireNombres(p, angle, NB_MOTEURS);
-        ok = lu && commandeZ(angle);
+        ok = lu && *p == '\0' && commandeZ(angle);
     } else if (strcmp(mot, "J") == 0) {
         double v[2 + NB_MOTEURS];
         lu = lireNombres(p, v, 2 + NB_MOTEURS);
-        ok = lu && commandeJ(v[0], v[1], v + 2);
+        ok = lu && *p == '\0' && commandeJ(v[0], v[1], v + 2);
     } else if (strcmp(mot, "L") == 0) {
         double dt = 0.0;
         double angle[NB_SEGMENTS][NB_MOTEURS];
         lu = lireNombres(p, &dt, 1) && lireNombres(p, &angle[0][0], NB_SEGMENTS * NB_MOTEURS);
-        ok = lu && commandeL(dt, angle);
+        ok = lu && *p == '\0' && commandeL(dt, angle);
     } else {
-        Serial.println("ERREUR commande inconnue (Z, P, J, L ou OFF)");
+        liaisonCommande.println("ERREUR commande inconnue (Z, P, J, L ou OFF)");
         return false;
     }
     while (*p == ' ') {
         p++;
     }
     if (!lu || *p != '\0') {
-        Serial.printf("ERREUR nombre de valeurs incorrect pour %s\n", mot);
+        liaisonCommande.printf("ERREUR nombre de valeurs incorrect pour %s\n", mot);
         return false;
     }
     if (!ok) {
-        Serial.println("ERREUR (voir les lignes ci-dessus)");
+        liaisonCommande.println("ERREUR (voir les lignes ci-dessus)");
         return false;
     }
     /* Réponse : angles actuels */
     int32_t pos[NB_MOTEURS];
     if (!lirePositions(pos)) {
-        Serial.println("ERREUR lecture des positions");
+        liaisonCommande.println("ERREUR lecture des positions");
         return false;
     }
-    Serial.print("OK");
+    liaisonCommande.print("OK");
     for (size_t i = 0; i < NB_MOTEURS; i++) {
-        Serial.printf(" %.3f", angleDe(i, pos[i]));
+        liaisonCommande.printf(" %.3f", angleDe(i, pos[i]));
     }
-    Serial.println();
+    liaisonCommande.println();
     return true;
 }
 
-void setup()
+void initialiserMouvements()
 {
     pinMode(PIN_DE_RE, OUTPUT);
     digitalWrite(PIN_DE_RE, LOW);             // réception : la ligne reste libre
 
-    Serial.begin(115200);                     // USB vers le PC (plus tard : Serial1, Raspberry Pi)
-    while (!Serial) {                         // attend l'ouverture du port série
-    }
     delay(500);
     rs485.begin(DEBIT, SERIAL_8N1);           // 8 bits, sans parité, 1 bit de stop (C0A.02 = 0)
-    Serial.println("=== Phase 4 : commandes Z, P, J, L, OFF (voir test_xyz.cpp) ===");
+    liaisonCommande.println("=== Phase 4 : commandes Z, P, J, L, OFF (voir test_xyz.cpp) ===");
     couper();                                 // état connu au démarrage : moteurs hors couple
 }
 
-void loop()
+void lireCommandesMouvement()
 {
     static char ligne[600];                   // une commande L : 1 + 2 x 16 nombres
     static size_t n = 0;
     static bool tropLongue = false;
-    while (Serial.available() > 0) {
-        char c = (char)Serial.read();
+    while (liaisonCommande.available() > 0) {
+        char c = (char)liaisonCommande.read();
         if (c == '\r') {
             continue;
         }
         if (c != '\n') {
-            if (n < sizeof(ligne) - 1) {
+            if (c != '\0' && n < sizeof(ligne) - 1 && !tropLongue) {
                 ligne[n++] = c;
             } else {
                 tropLongue = true;
             }
             continue;
         }
+        while (n > 0 && ligne[n - 1] == ' ') --n;
         ligne[n] = '\0';
         n = 0;
         if (tropLongue) {
             tropLongue = false;
-            Serial.println("ERREUR ligne trop longue");
+#ifdef COMMANDES_UART_RASP
+            if (Serial) Serial.println("RASP RX : ligne invalide ou trop longue");
+#endif
+            liaisonCommande.println("ERREUR ligne trop longue");
         } else if (ligne[0] != '\0') {
+#ifdef COMMANDES_UART_RASP
+            if (Serial) Serial.printf("RASP RX : %s\n", ligne);
+#endif
             executer(ligne);
         }
     }
 }
+
+#ifndef COMMANDES_UART_RASP
+Stream& liaisonCommande = Serial;
+
+void setup()
+{
+    Serial.begin(115200);
+    while (!Serial) {
+    }
+    initialiserMouvements();
+}
+
+void loop()
+{
+    lireCommandesMouvement();
+}
+#endif
