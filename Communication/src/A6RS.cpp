@@ -266,6 +266,38 @@ bool A6RS::lireEtat(uint8_t adresse, uint16_t &etat)
     return lire16(adresse, ETAT_SERVO, etat) || echec(adresse, "lecture de l'état (U41.0A) impossible");
 }
 
+bool A6RS::lireParametre(uint8_t adresse, uint16_t registre, uint16_t &valeur)
+{
+    return lire16(adresse, registre, valeur) || echec(adresse, "lecture du paramètre impossible");
+}
+
+bool A6RS::ecrireParametre(uint8_t adresse, uint16_t registre, uint16_t valeur)
+{
+    /* Comme ecrire16, mais garde la réponse d'erreur du variateur (code d'exception Modbus)
+       pour dire POURQUOI il refuse */
+    uint8_t requete[] = {adresse, 0x06, haut(registre), bas(registre), haut(valeur), bas(valeur), 0, 0};
+    uint8_t reponse[8] = {};
+    if (transaction(requete, sizeof(requete), reponse, sizeof(reponse)) && memcmp(requete + 2, reponse + 2, 4) == 0) {
+        return true;
+    }
+    if (reponse[0] == adresse && reponse[1] == (0x06 | 0x80)) {
+        switch (reponse[2]) {
+        case 1:
+            return echec(adresse, "refusé, code 1 : écriture non permise par Modbus pour ce paramètre");
+        case 2:
+            return echec(adresse, "refusé, code 2 : ce paramètre n'existe pas sur ce variateur (adresse inconnue)");
+        case 3:
+            return echec(adresse, "refusé, code 3 : valeur refusée par le variateur (hors de ses limites)");
+        case 4:
+            return echec(adresse, "refusé, code 4 : paramètre non modifiable maintenant (\"At stop\" : couper "
+                                  "le couple), ou réservé au panneau");
+        default:
+            return echec(adresse, "refusé par le variateur (code d'exception inconnu)");
+        }
+    }
+    return echec(adresse, "pas de réponse correcte du variateur");
+}
+
 bool A6RS::lirePosition(uint8_t adresse, int32_t &impulsions)
 {
     bool motBasPremier;
@@ -316,7 +348,7 @@ bool A6RS::ecrireModePlanif(uint8_t adresse, ModePlanif mode, uint8_t nbSegments
     if (nbSegments < 1 || nbSegments > A6RS_MAX_SEGMENTS || rampeSegmentMs > 65535) {
         return echec(adresse, "nombre de segments (1 à 16) ou rampe (65535 ms au plus) invalide");
     }
-    const uint16_t planification = (mode == ModePlanif::PP_ABSOLU) ? 3 : 4;
+    const uint16_t planification = (mode == ModePlanif::PP_ABSOLU) ? 3 : modeSegments();
     const uint16_t relatif = (mode == ModePlanif::PP_ABSOLU) ? 0 : 1;
     if (!(ecrire16(adresse, PLAN_MODE, planification) && ecrire16(adresse, PLAN_TYPE, relatif))) {
         return echec(adresse, "C11.00 ou C11.01 refusé");
@@ -570,6 +602,7 @@ bool A6RS::lancerSegments(const uint8_t adresses[], size_t n, const int32_t fins
     }
     int32_t dep[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS];
     uint16_t vit[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS];
+    uint32_t att[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS] = {};
     double ecartMax = 0.0;
     for (size_t i = 0; i < n; ++i) {
         uint16_t mode, type, dernier;
@@ -577,7 +610,7 @@ bool A6RS::lancerSegments(const uint8_t adresses[], size_t n, const int32_t fins
               && lire16(adresses[i], PLAN_DERNIER, dernier))) {
             return echec(adresses[i], "lecture de C11.00, C11.01 et C11.04 impossible");
         }
-        if (mode != 4 || type != 1 || dernier != nbSegments) {
+        if (mode != modeSegments() || type != 1 || dernier != nbSegments) {
             return echec(adresses[i], "variateur pas configuré en SEGMENTS avec ce nombre de segments");
         }
         int32_t points[A6RS_MAX_SEGMENTS + 1];
@@ -592,8 +625,10 @@ bool A6RS::lancerSegments(const uint8_t adresses[], size_t n, const int32_t fins
             }
         }
         double finsMs[A6RS_MAX_SEGMENTS];
-        const double ecart = A6RSPlanif::segments(points, nbSegments, pas, dureeSegmentMs, vitesseLimiteRpm,
-                                                  dep[i], vit[i], finsMs);
+        const double ecart = attenteEntreSegments
+            ? A6RSPlanif::segmentsAvecAttente(points, nbSegments, pas, dureeSegmentMs, vitesseLimiteRpm, rampeRobotMs,
+                                              rampeJusqua1000Rpm, dep[i], vit[i], att[i], finsMs)
+            : A6RSPlanif::segments(points, nbSegments, pas, dureeSegmentMs, vitesseLimiteRpm, dep[i], vit[i], finsMs);
         if (ecart < 0.0) {
             return echec(adresses[i], "vitesse d'un segment supérieure à vitesseLimiteRpm");
         }
@@ -603,14 +638,22 @@ bool A6RS::lancerSegments(const uint8_t adresses[], size_t n, const int32_t fins
         debutDernierMs[i] = 0.0;
         for (uint8_t k = 1; k < nbSegments; ++k) {
             if (dep[i][k] != 0) {
-                debutDernierMs[i] = finsMs[k - 1];
+                debutDernierMs[i] = finsMs[k - 1] + (attenteEntreSegments ? att[i][k - 1] : 0);
             }
         }
     }
     for (size_t i = 0; i < n; ++i) {
+        bool motBasPremier;
+        if (attenteEntreSegments && !ordreMots(adresses[i], motBasPremier)) {
+            return false;
+        }
         for (uint8_t k = 0; k < nbSegments; ++k) {
             if (!ecrireSegment(adresses[i], k, dep[i][k], vit[i][k])) {
                 return false;
+            }
+            /* Mode C11.00 = 0 : attente après le segment (C11.0E, C11.18 ... : registre + 8) */
+            if (attenteEntreSegments && !ecrire32(adresses[i], registreSegment(k) + 8, att[i][k], motBasPremier)) {
+                return echec(adresses[i], "écriture de l'attente d'un segment refusée");
             }
         }
     }
@@ -774,6 +817,56 @@ double segments(const int32_t points[], uint8_t nbSegments, int32_t impulsionsPa
     return ecartMax;
 }
 
+double segmentsAvecAttente(const int32_t points[], uint8_t nbSegments, int32_t impulsionsParTour,
+                           uint32_t dureeSegmentMs, uint16_t vitesseLimite, uint32_t rampeMs,
+                           bool rampeJusqua1000Rpm, int32_t deplacements[], uint16_t vitesses[],
+                           uint32_t attentes[], double finsMs[])
+{
+    double t = 0.0;                                 // début du segment k (ms)
+    double retardMax = 0.0;
+    for (uint8_t k = 0; k < nbSegments; ++k) {
+        deplacements[k] = points[k + 1] - points[k];
+        const int32_t d = abs(deplacements[k]);
+        const double instantPrevu = (k + 1) * static_cast<double>(dureeSegmentMs);
+        const double budget = instantPrevu - t;
+        double duree = 0.0;
+        vitesses[k] = 1;
+        if (d != 0) {
+            /* La trajectoire elle-même dépasse la vitesse limite : refus */
+            if (d * 60000.0 / (impulsionsParTour * static_cast<double>(dureeSegmentMs)) > vitesseLimite) {
+                return -1.0;
+            }
+            /* Plus petite vitesse entière dont le déplacement (rampes comprises) tient dans ce
+               qui reste du créneau ; sinon la plus rapide possible, et le moteur prend du retard
+               (le segment suivant le rattrape s'il peut). Jamais un refus : un retard d'un
+               segment précédent ne doit pas faire refuser tout le mouvement. */
+            long meilleure = 1;
+            double meilleureDuree = 1e12;
+            for (long v = 1; v <= vitesseLimite; ++v) {
+                const double dv = dureeProfil(d, static_cast<uint16_t>(v), rampeMs, impulsionsParTour, rampeJusqua1000Rpm);
+                if (dv <= budget) {
+                    meilleure = v;
+                    meilleureDuree = dv;
+                    break;
+                }
+                if (dv < meilleureDuree) {
+                    meilleure = v;
+                    meilleureDuree = dv;
+                }
+            }
+            vitesses[k] = static_cast<uint16_t>(meilleure);
+            duree = meilleureDuree;
+        }
+        finsMs[k] = t + duree;
+        /* Attente jusqu'à l'instant prévu (rien après le dernier segment) */
+        const double reste = instantPrevu - finsMs[k];
+        attentes[k] = (k + 1 < nbSegments && reste > 0.0) ? static_cast<uint32_t>(reste) : 0;
+        t = finsMs[k] + attentes[k];
+        retardMax = max(retardMax, t - instantPrevu);
+    }
+    return retardMax;
+}
+
 double tempsMinTrapeze(double d, double vMax, double aMax)
 {
     if (d <= 0.0) {
@@ -868,20 +961,22 @@ bool preparerMouvement(TypeMouvement type, const int32_t positions[], size_t nbP
     m.n = n;
     m.dureeMs = (nbPoints - 1) * pasMs;
     m.ecartMaxMs = 0.0;
+    m.erreurMaxDeg = 0.0;
+    m.dureeSegmentMs = 0;
     for (size_t i = 0; i < n; ++i) {
         m.depart[i] = positions[i];
         m.cibles[i] = positions[(nbPoints - 1) * n + i];
     }
     if (type == TypeMouvement::JOINT) {
-        m.dureeSegmentMs = 0;
         for (size_t i = 0; i < n; ++i) {
             m.vitessesRpm[i] = vitesseMaxRpm(positions, nbPoints, n, i, pasMs, impulsionsParTour[i]);
         }
-        return true;
     }
+    /* 16 segments qui suivent la trajectoire : LINEAIRE, et JOINT exécuté en segments (voir
+       A6RS::jointEnSegments). Un JOINT trop court pour 16 segments reste un trapèze. */
     const long dureeSegment = lround(m.dureeMs / A6RS_MAX_SEGMENTS);
     if (dureeSegment < 1) {
-        return false;
+        return type == TypeMouvement::JOINT;
     }
     m.dureeSegmentMs = static_cast<uint32_t>(dureeSegment);
     for (size_t i = 0; i < n; ++i) {
@@ -957,7 +1052,7 @@ bool A6RS::reglageRobot(uint8_t adresse, bool &correct)
         {MODE, 0},                      // C00.00 = 0 : mode position
         {SOURCE_POSITION, 1},           // C03.00 = 1 : planification interne
         {FONCTION_DI6, 19},             // C04.14 = 19 : DI6 = départ
-        {PLAN_MODE, 4},                 // C11.00 = 4 : segments enchaînés
+        {PLAN_MODE, modeSegments()},    // C11.00 = 4 : segments enchaînés (0 : avec attente)
         {PLAN_TYPE, 1},                 // C11.01 = 1 : relatif
         {PLAN_PREMIER, 1},              // C11.03 = 1
         {PLAN_DERNIER, A6RS_MAX_SEGMENTS},  // C11.04 = 16
@@ -982,7 +1077,7 @@ bool A6RS::verifierRobot(uint8_t adresse)
           && lire16(adresse, PLAN_DERNIER, dernier))) {
         return echec(adresse, "lecture de C11.00, C11.01 et C11.04 impossible");
     }
-    if (mode != 4 || type != 1 || dernier != A6RS_MAX_SEGMENTS) {
+    if (mode != modeSegments() || type != 1 || dernier != A6RS_MAX_SEGMENTS) {
         return echec(adresse, "variateur pas préparé pour le robot : appeler preparerRobot()");
     }
     return true;
@@ -1104,7 +1199,7 @@ bool A6RS::lancerArticulaire(const uint8_t adresses[], size_t n, const int32_t c
     }
     suivi.n = n;
     suivi.dureePrevueMs = dureeMs;
-    suivi.limiteMs = static_cast<uint32_t>(dureeMs) + 3000;
+    suivi.limiteMs = static_cast<uint32_t>(dureeMs) + delaiArriveeMs;
     for (size_t i = 0; i < n; ++i) {
         suivi.adresses[i] = adresses[i];
         suivi.cibles[i] = bouge[i] ? cibles[i] : departs[i];
@@ -1157,7 +1252,7 @@ bool A6RS::lancerLineaire(const uint8_t adresses[], size_t n, const int32_t fins
     suivi.n = n;
     suivi.debutUs = debutUs;
     suivi.dureePrevueMs = static_cast<double>(A6RS_MAX_SEGMENTS) * dureeSegmentMs;
-    suivi.limiteMs = A6RS_MAX_SEGMENTS * dureeSegmentMs + 3000;
+    suivi.limiteMs = A6RS_MAX_SEGMENTS * dureeSegmentMs + delaiArriveeMs;
     for (size_t i = 0; i < n; ++i) {
         suivi.adresses[i] = adresses[i];
         suivi.cibles[i] = fins[i][A6RS_MAX_SEGMENTS - 1];
@@ -1206,7 +1301,7 @@ bool A6RS::lancerMouvement(const uint8_t adresses[], size_t n, const A6RSMouveme
             return echec(adresses[i], "le robot n'est pas au point de départ de la trajectoire");
         }
     }
-    if (mouvement.type == TypeMouvement::JOINT) {
+    if (mouvement.type == TypeMouvement::JOINT && (!jointEnSegments || mouvement.dureeSegmentMs == 0)) {
         return lancerArticulaire(adresses, n, mouvement.cibles, mouvement.dureeMs, mouvement.vitessesRpm, suivi);
     }
     return lancerLineaire(adresses, n, mouvement.fins, mouvement.dureeSegmentMs, suivi);

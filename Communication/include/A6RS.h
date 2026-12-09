@@ -52,14 +52,15 @@ struct A6RSMouvement {
     int32_t depart[A6RS_MAX_VARIATEURS] = {};                // point 0 de la trajectoire (impulsions)
     int32_t cibles[A6RS_MAX_VARIATEURS] = {};                // dernier point
     double dureeMs = 0.0;
-    double vitessesRpm[A6RS_MAX_VARIATEURS] = {};            // JOINT : vitesse souhaitée de chaque moteur
-    int32_t fins[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS] = {};   // LINEAIRE : fins des 16 segments
-    uint32_t dureeSegmentMs = 0;                             // LINEAIRE : durée d'un segment
-    double ecartMaxMs = 0.0;   // LINEAIRE : écart de temps max dû aux tr/min entiers (le chemin
-                               // s'écarte de la droite) ; -1 : un segment dépasserait la vitesse limite
-    double erreurMaxDeg = 0.0; // LINEAIRE : plus grand écart (degrés moteur), à un même instant,
-                               // entre la position réelle d'un moteur (vitesses entières) et la
-                               // trajectoire voulue : c'est lui qui déforme la ligne
+    double vitessesRpm[A6RS_MAX_VARIATEURS] = {};            // JOINT en un trapèze : vitesse souhaitée
+    // 16 segments (LINEAIRE, et JOINT si A6RS::jointEnSegments) ; dureeSegmentMs = 0 : trajectoire
+    // trop courte pour 16 segments (un JOINT est alors fait en un trapèze)
+    int32_t fins[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS] = {};   // fins des 16 segments
+    uint32_t dureeSegmentMs = 0;                             // durée d'un segment
+    double ecartMaxMs = 0.0;   // écart de temps max dû aux tr/min entiers ; -1 : un segment
+                               // dépasserait la vitesse limite
+    double erreurMaxDeg = 0.0; // plus grand écart (degrés moteur), à un même instant, entre la
+                               // position réelle d'un moteur (vitesses entières) et la trajectoire voulue
 };
 
 class A6RS {
@@ -89,8 +90,28 @@ public:
 
     // Réglages des mouvements coordonnés
     uint16_t vitesseLimiteRpm = 60;     // sécurité : aucun moteur plus vite
-    bool rampeJusqua1000Rpm = false;    // sens de C11.0A, à confirmer (voir test_synchro.cpp)
+    bool rampeJusqua1000Rpm = true;     // sens de C11.0A : temps pour aller de 0 à 1000 tr/min
+                                        // (mesuré sur le robot le 2026-12-09 avec test_joint : le
+                                        // mi-parcours de M2 suit cette hypothèse, pas l'autre)
     int32_t toleranceArrivee = 10;      // "arrivé" à moins de 10 impulsions (0,36°) de la cible
+    uint32_t delaiArriveeMs = 3000;     // robot : temps laissé après la durée prévue avant de
+                                        // déclarer "moteur pas arrivé à temps" (ERREUR)
+    bool jointEnSegments = true;        // lancerMouvement / lancerTrajectoire : un JOINT suit la
+                                        // trajectoire reçue en 16 segments, comme une ligne. Les
+                                        // moteurs restent synchronisés : un trapèze par moteur ne
+                                        // peut pas, à basse vitesse, durer le temps prévu (tr/min
+                                        // entiers, rampe trop courte). Vu sur le robot le 2026-12-09 :
+                                        // fins 1990 / 2470 / 2470 ms pour 2920 prévues.
+                                        // false : un trapèze par moteur (lancerArticulaire)
+    bool attenteEntreSegments = false;  // Segments en mode C11.00 = 0 (au lieu de 4) : chaque
+                                        // segment est fait à une vitesse entière un peu trop
+                                        // rapide, puis le moteur ATTEND (C11.0E...) l'instant
+                                        // prévu. Chaque moteur repasse à l'heure aux 16 coins,
+                                        // même un bras qui devrait tourner sous 1 tr/min. Prix :
+                                        // le moteur s'arrête à chaque segment (mouvement par
+                                        // à-coups). C11.00 est "At stop" : changer ce réglage
+                                        // demande des variateurs hors couple (preparerRobot).
+                                        // À valider sur le robot (pas encore essayé).
 
     const char *derniereErreur() const { return erreur; }
     uint8_t adresseErreur() const { return adresseEnErreur; }
@@ -99,6 +120,12 @@ public:
     bool lireEtat(uint8_t adresse, uint16_t &etat);                     // U41.0A : 2 = en marche, 3 = défaut
     bool lirePosition(uint8_t adresse, int32_t &impulsions);            // U40.16 : position mesurée
     bool lireImpulsionsParTour(uint8_t adresse, int32_t &impulsions);   // C00.02
+    // Lecture seule d'un paramètre 16 bits : Cxx.yy = registre 0xXXYY (C01.22 -> 0x0122)
+    bool lireParametre(uint8_t adresse, uint16_t registre, uint16_t &valeur);
+    // Écriture d'un paramètre 16 bits (réglages : gains, filtres...). Le variateur refuse un
+    // paramètre "At stop" sous couple, ou une valeur hors limites. Gardée après extinction
+    // seulement si C0A.05 = 1 ; avec C0A.05 = 0 (robot), elle est perdue à l'extinction.
+    bool ecrireParametre(uint8_t adresse, uint16_t registre, uint16_t valeur);
     // S-ON, puis attend l'état "en marche" (1 s au plus). Coupe le moteur en cas d'échec.
     bool activer(uint8_t adresse);
     // Coupe le moteur (S-OFF) puis le configure : mode position, planification interne,
@@ -210,9 +237,9 @@ public:
                         uint32_t dureeSegmentMs, A6RSSuivi &suivi);
     // Trajectoire du Raspberry Pi (matrice de mouvementJoint / mouvementLineaire) :
     // positions[p * n + i] = position absolue (impulsions) du moteur i au point p, nbPoints
-    // points espacés de pasMs, le point 0 étant le départ. JOINT : lancerArticulaire vers le
-    // dernier point, vitesse = celle de la trajectoire. LINEAIRE : lancerLineaire avec la
-    // trajectoire rééchantillonnée en 16 segments.
+    // points espacés de pasMs, le point 0 étant le départ. LINEAIRE, et JOINT si
+    // jointEnSegments (défaut) : lancerLineaire avec la trajectoire rééchantillonnée en 16
+    // segments. JOINT sinon : lancerArticulaire vers le dernier point.
     bool lancerTrajectoire(const uint8_t adresses[], size_t n, TypeMouvement type, const int32_t positions[],
                            size_t nbPoints, double pasMs, A6RSSuivi &suivi);
     // Lance un mouvement préparé par A6RSPlanif::preparerMouvement() (lancerTrajectoire en
@@ -253,6 +280,7 @@ private:
     bool ecrireModePlanif(uint8_t adresse, ModePlanif mode, uint8_t nbSegments, uint32_t rampeSegmentMs);
 
     // Robot
+    uint16_t modeSegments() const { return attenteEntreSegments ? 0 : 4; }   // C11.00 des segments
     uint32_t rampeRobotMs = 20;         // rampes des segments, fixées par preparerRobot()
     bool reglageRobot(uint8_t adresse, bool &correct);
     bool verifierRobot(uint8_t adresse);
@@ -276,6 +304,15 @@ bool vitesseEtRampe(int32_t d, double dureeMs, double vSouhaitee, int32_t impuls
 double segments(const int32_t points[], uint8_t nbSegments, int32_t impulsionsParTour,
                 uint32_t dureeSegmentMs, uint16_t vitesseLimite, int32_t deplacements[],
                 uint16_t vitesses[], double finsMs[]);
+// Même chose en mode C11.00 = 0 (A6RS::attenteEntreSegments) : chaque segment part et
+// s'arrête (rampes de rampeMs), à la plus petite vitesse entière qui tient dans son créneau,
+// puis attend attentes[k] ms pour finir à l'instant prévu (k + 1) x dureeSegmentMs.
+// finsMs[k] : fin du déplacement k (avant l'attente). Retourne le plus grand retard (ms) sur
+// un instant prévu, -1 si un segment dépasserait vitesseLimite.
+double segmentsAvecAttente(const int32_t points[], uint8_t nbSegments, int32_t impulsionsParTour,
+                           uint32_t dureeSegmentMs, uint16_t vitesseLimite, uint32_t rampeMs,
+                           bool rampeJusqua1000Rpm, int32_t deplacements[], uint16_t vitesses[],
+                           uint32_t attentes[], double finsMs[]);
 // Comme _temps_min_trapeze, la vitesse de croisière de _profil_trapeze et _profil_trapeze
 // de Coords/trajectoires4Axes.py (degrés, secondes)
 double tempsMinTrapeze(double d, double vMax, double aMax);

@@ -16,6 +16,16 @@
  *   jp 5000 5000 5000  pareil, en pas du variateur
  *   go                 lance le mouvement préparé
  *   stop               arrête le mouvement : les moteurs RESTENT sous couple (bras tenus)
+ *   regl               compare les réglages d'asservissement des 3 variateurs (lecture seule)
+ *   set C01.00 200     écrit un réglage EN DIRECT sur les 3 variateurs (set C01.00 200 2 :
+ *                      variateur 2 seul), puis le relit. Gains : au plus x2 par commande.
+ *                      Avec C0A.05 = 0 (réglage du robot), c'est TEMPORAIRE : perdu à
+ *                      l'extinction du variateur. Pour le garder : l'entrer au panneau.
+ *   modifs             ce qui a été changé par set (avant -> maintenant) : à recopier au panneau
+ *   retour             remet toutes les valeurs d'avant les set (ex. un moteur qui vibre)
+ *   annule             remet seulement le paramètre du dernier set à sa valeur d'avant
+ *   Après on, les bras au repos sont SURVEILLÉS : s'ils se mettent à osciller (de plus en
+ *   plus), le dernier set est annulé tout seul, puis tous les set si ça continue.
  *   (Entrée)           angles, pas et position du plateau
  *   off                coupe le couple des 3 moteurs : LES BRAS RETOMBENT (les tenir)
  *
@@ -46,6 +56,8 @@ constexpr double VITESSE_MAX_DEG_S = 20.0;    // vitesse maximale d'un bras (20�
 constexpr double ACCEL_DEG_S2 = 40.0;         // accélération des bras
 constexpr double DUREE_MIN_S = 0.5;           // durée minimale d'un mouvement
 constexpr int32_t BOUGE_PAS = 20;             // go refusé si un bras a bougé de plus depuis j
+constexpr int32_t TOLERANCE_PAS = 25;         // "arrivé" à moins de 25 pas (0,9°) de la cible
+constexpr uint32_t DELAI_ARRIVEE_MS = 6000;   // laissé après la durée prévue (fin lente, réglage mou)
 
 /* Géométrie du robot (mm), comme Coords/DeltaCoord_fixed (1).py */
 constexpr double W_BASE = 100.0;              // R_BASE / 2
@@ -68,6 +80,13 @@ int32_t ciblesPas[NB];
 double dureePrevueS = 0.0;
 double vitessesRpm[NB];
 bool fin_annoncee = true;
+
+/* Mesures pendant le mouvement : mi-parcours (retard de chaque moteur sur sa consigne, sans
+   être gêné par une fin lente) et erreur finale (montre si le réglage est assez ferme) */
+int32_t departMesure[NB];
+bool bougeMesure[NB];
+double miParcoursMs[NB];
+double attenduMs[NB];         // instant où la consigne du variateur passe à mi-parcours
 
 /* ------------------------- Cinématique ------------------------- */
 
@@ -266,12 +285,430 @@ void lancer()
             return;
         }
     }
+    /* Mi-parcours de la consigne de chaque moteur : mêmes calculs (vitesse entière, rampe)
+       que lancerArticulaire */
+    for (size_t i = 0; i < NB; i++) {
+        departMesure[i] = pos[i];
+        miParcoursMs[i] = -1.0;
+        attenduMs[i] = -1.0;
+        const int32_t d = abs(ciblesPas[i] - pos[i]);
+        bougeMesure[i] = d > 2 * TOLERANCE_PAS;   // un moteur déjà arrivé n'a rien à mesurer
+        uint16_t v = 1;
+        uint32_t r = 0;
+        if (bougeMesure[i] && A6RSPlanif::vitesseEtRampe(d, dureePrevueS * 1000.0, vitessesRpm[i], pasParTour[i],
+                                                         bus.vitesseLimiteRpm, bus.rampeJusqua1000Rpm, v, r)) {
+            attenduMs[i] = A6RSPlanif::dureeProfil(d, v, r, pasParTour[i], bus.rampeJusqua1000Rpm) / 2.0;
+        }
+    }
     if (!bus.lancerArticulaire(MOTEURS, NB, ciblesPas, dureePrevueS * 1000.0, vitessesRpm, suivi)) {
         erreurBus();
         return;
     }
     fin_annoncee = false;
     Serial.println("   Départ (stop + Entrée pour arrêter, bras tenus)");
+}
+
+/* Pendant le mouvement : instant où chaque moteur passe la moitié de son trajet */
+void mesurerMiParcours()
+{
+    for (size_t i = 0; i < NB; i++) {
+        if (!bougeMesure[i] || miParcoursMs[i] >= 0.0) {
+            continue;
+        }
+        int32_t p;
+        if (bus.lirePosition(MOTEURS[i], p) && 2 * abs(p - departMesure[i]) >= abs(ciblesPas[i] - departMesure[i])) {
+            miParcoursMs[i] = (micros() - suivi.departUs[i]) / 1000.0;
+        }
+    }
+}
+
+/* Après le mouvement : retard de chaque moteur sur sa consigne, et erreur finale */
+void afficherDiagnostic()
+{
+    double retardMin = 1e9, retardMax = -1e9;
+    for (size_t i = 0; i < NB; i++) {
+        if (bougeMesure[i] && miParcoursMs[i] >= 0.0 && attenduMs[i] >= 0.0) {
+            const double retard = miParcoursMs[i] - attenduMs[i];
+            retardMin = min(retardMin, retard);
+            retardMax = max(retardMax, retard);
+            Serial.printf("   M%u mi-parcours à %.0f ms, consigne à %.0f ms : retard %+.0f ms\n", MOTEURS[i],
+                          miParcoursMs[i], attenduMs[i], retard);
+        }
+    }
+    if (retardMax - retardMin > 300.0) {
+        Serial.println("   Retards très différents d'un moteur à l'autre : comparer les variateurs (regl).");
+    }
+    int32_t pos[NB];
+    if (bus.lirePositions(MOTEURS, NB, pos)) {
+        Serial.print("   Erreur finale :");
+        for (size_t i = 0; i < NB; i++) {
+            const int32_t e = pos[i] - ciblesPas[i];
+            Serial.printf("  M%u %+ld pas (%+.2f°)", MOTEURS[i], (long)e, e * 360.0 / pasParTour[i]);
+        }
+        Serial.println();
+    }
+}
+
+/* ------------------------- Réglages des variateurs ------------------------- */
+
+/* Paramètres montrés par regl et modifiables par set (valeurs brutes, comme au panneau).
+   prudence : +1 = monter au plus x2 par commande (gains), -1 = descendre au plus /2 (temps
+   d'intégrale), 0 = libre dans [mini, maxi]. Les "At stop" ne s'écrivent que hors couple. */
+struct Parametre {
+    uint16_t registre;
+    const char *nom;
+    const char *role;
+    bool ecrivable;
+    uint16_t mini, maxi;
+    int8_t prudence;
+};
+const Parametre PARAMETRES[] = {
+    {0x0004, "C00.04", "auto-réglage (0 manuel, 1 standard, 2 positionnement)", false, 0, 2, 0},
+    {0x0005, "C00.05", "rigidité (1 à 31, défaut 12) : SEULEMENT si C00.04 = 1", true, 1, 31, 0},
+    {0x0006, "C00.06", "rapport d'inertie (%, 3000 = 30 fois le moteur)", true, 0, 12000, 1},
+    {0x0100, "C01.00", "gain de position 1 (0,1 rad/s, défaut 400)", true, 1, 20000, 1},
+    {0x0101, "C01.01", "gain de vitesse 1 (0,1 Hz, défaut 250)", true, 1, 20000, 1},
+    {0x0102, "C01.02", "intégrale de vitesse 1 (0,01 ms, défaut 3184)", true, 1, 51200, -1},
+    {0x0103, "C01.03", "filtre de couple 1 (Hz, défaut 200) : plus bas = moins de sifflement", true, 20, 16000, -1},
+    {0x0130, "C01.30", "notch adaptatif (0 non, 1 un, 2 deux, 3 remise à 0, 4 mesure seule)", true, 0, 4, 0},
+    {0x0132, "C01.32", "fréquence de résonance mesurée (Hz, lecture seule)", false, 0, 0, 0},
+    {0x0133, "C01.33", "amplitude de la résonance mesurée (0,1 %, lecture seule)", false, 0, 0, 0},
+    {0x0140, "C01.40", "notch 1 : fréquence (Hz, 8000 = inactif)", false, 0, 0, 0},
+    {0x0143, "C01.43", "notch 2 : fréquence (Hz, 8000 = inactif)", false, 0, 0, 0},
+    {0x0108, "C01.08", "gain de position 2 (0,1 rad/s)", false, 0, 0, 0},
+    {0x0109, "C01.09", "gain de vitesse 2 (0,1 Hz)", false, 0, 0, 0},
+    {0x0138, "C01.38", "mode de commutation de gains (défaut 0)", false, 0, 0, 0},
+    {0x0113, "C01.13", "anticipation de vitesse : source (0 aucune, 1 interne) At stop", true, 0, 4, 0},
+    {0x0114, "C01.14", "anticipation de vitesse (0,1 %)", true, 0, 2000, 0},
+    {0x0120, "C01.20", "filtre de consigne, moyenne A (0,1 ms, défaut 0) At stop", true, 0, 1280, 0},
+    {0x0121, "C01.21", "filtre de consigne, moyenne B (0,1 ms, défaut 0) At stop", true, 0, 1280, 0},
+    {0x0122, "C01.22", "filtre de consigne, passe-bas A (0,1 ms, défaut 0) At stop", true, 0, 65535, 0},
+    {0x0123, "C01.23", "filtre de consigne, passe-bas B (0,1 ms, défaut 0) At stop", true, 0, 65535, 0},
+    {0x1100, "C11.00", "mode des segments (4 enchaînés, 0 avec attente)", false, 0, 0, 0},
+};
+constexpr uint16_t STOCKAGE_MODBUS = 0x0A05;  // C0A.05 : 0 = écritures Modbus NON gardées
+
+/* Changements faits par set : valeur d'origine (avant le 1er set) et valeur actuelle */
+struct Changement {
+    const Parametre *parametre;
+    uint16_t origine[NB];
+    uint16_t actuelle[NB];
+    bool change[NB];
+};
+Changement changements[sizeof(PARAMETRES) / sizeof(PARAMETRES[0])];
+size_t nbChangements = 0;
+
+/* Dernier set réussi : ce que annule (ou la surveillance des oscillations) remet */
+struct DernierSet {
+    const Parametre *parametre = nullptr;
+    uint16_t avant[NB];
+    bool fait[NB];
+};
+DernierSet dernierSet;
+
+const Parametre *trouverParametre(uint16_t registre)
+{
+    for (const Parametre &p : PARAMETRES) {
+        if (p.registre == registre) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+/* set Cxx.yy valeur [moteur] : écrit le paramètre sur les 3 variateurs (ou un seul), relit pour
+   vérifier, et retient la valeur d'origine pour modifs et retour */
+void commandeSet(const char *texte)
+{
+    unsigned groupe = 0, indice = 0;
+    long valeur = 0;
+    int moteur = 0;
+    const int lus = sscanf(texte, "set c%2x.%2x %ld %d", &groupe, &indice, &valeur, &moteur);
+    if (lus < 3) {
+        Serial.println("   Écrire : set C01.00 200 (les 3 variateurs) ou set C01.00 200 2 (variateur 2 seul)");
+        return;
+    }
+    const Parametre *p = trouverParametre((uint16_t)((groupe << 8) | indice));
+    if (p == nullptr || !p->ecrivable) {
+        Serial.println("   Paramètre non modifiable ici. Modifiables : C00.05 C00.06 C01.00 C01.01 C01.02 C01.03 "
+                       "C01.13 C01.14 C01.20 à C01.23 C01.30");
+        return;
+    }
+    if (valeur < p->mini || valeur > p->maxi) {
+        Serial.printf("   %s : valeur entre %u et %u\n", p->nom, p->mini, p->maxi);
+        return;
+    }
+    if (lus == 4 && (moteur < 1 || moteur > 255)) {
+        Serial.println("   Moteur : son adresse (1, 2 ou 3)");
+        return;
+    }
+    /* Changement déjà commencé pour ce paramètre, sinon un nouveau */
+    Changement *c = nullptr;
+    for (size_t k = 0; k < nbChangements; k++) {
+        if (changements[k].parametre == p) {
+            c = &changements[k];
+        }
+    }
+    const bool nouveau = c == nullptr;
+    if (nouveau) {
+        c = &changements[nbChangements++];
+        c->parametre = p;
+        for (size_t i = 0; i < NB; i++) {
+            c->change[i] = false;
+        }
+    }
+    bool unFait = false;
+    DernierSet ceSet;
+    ceSet.parametre = p;
+    for (size_t i = 0; i < NB; i++) {
+        ceSet.fait[i] = false;
+    }
+    for (size_t i = 0; i < NB; i++) {
+        if (lus == 4 && MOTEURS[i] != moteur) {
+            continue;
+        }
+        uint16_t avant;
+        if (!bus.lireParametre(MOTEURS[i], p->registre, avant)) {
+            erreurBus();
+            continue;
+        }
+        if (p->prudence > 0 && avant > 0 && valeur > 2L * avant) {
+            Serial.printf("   M%u : %s %u -> %ld refusé : au plus x2 par commande (%u), par prudence\n", MOTEURS[i],
+                          p->nom, avant, valeur, (unsigned)min(2L * avant, (long)p->maxi));
+            continue;
+        }
+        if (p->prudence < 0 && valeur < avant / 2) {
+            Serial.printf("   M%u : %s %u -> %ld refusé : au plus /2 par commande (%u), par prudence\n", MOTEURS[i],
+                          p->nom, avant, valeur, (unsigned)(avant / 2));
+            continue;
+        }
+        uint16_t apres;
+        if (!bus.ecrireParametre(MOTEURS[i], p->registre, (uint16_t)valeur)
+            || !bus.lireParametre(MOTEURS[i], p->registre, apres)) {
+            erreurBus();
+            continue;
+        }
+        if (!c->change[i]) {
+            c->origine[i] = avant;
+            c->change[i] = true;
+        }
+        c->actuelle[i] = apres;
+        ceSet.avant[i] = avant;
+        ceSet.fait[i] = true;
+        unFait = true;
+        Serial.printf("   M%u : %s %u -> %u%s\n", MOTEURS[i], p->nom, avant, apres,
+                      apres == valeur ? "" : "  (le variateur n'a pas pris la valeur demandée)");
+    }
+    if (!unFait) {
+        if (nouveau) {
+            nbChangements--;                  // rien d'écrit : pas de changement à retenir
+        }
+        return;
+    }
+    dernierSet = ceSet;
+    uint16_t stockage = 0, mode = 1;
+    if (bus.lireParametre(MOTEURS[0], STOCKAGE_MODBUS, stockage)) {
+        Serial.println(stockage == 0 ? "   Temporaire (C0A.05 = 0) : perdu à l'extinction du variateur. modifs : les "
+                                       "valeurs à recopier au panneau ; retour : revenir aux valeurs d'avant."
+                                     : "   C0A.05 = 1 : le variateur l'a ENREGISTRÉ (gardé après extinction).");
+    }
+    if (p->registre == 0x0005 && bus.lireParametre(MOTEURS[0], 0x0004, mode) && mode != 1) {
+        Serial.printf("   Attention : C00.04 = %u, la rigidité C00.05 n'a d'effet qu'avec C00.04 = 1.\n", mode);
+    }
+}
+
+/* modifs : ce qui a été changé par set, à recopier au panneau pour le garder */
+void afficherChangements()
+{
+    bool aucun = true;
+    for (size_t k = 0; k < nbChangements; k++) {
+        for (size_t i = 0; i < NB; i++) {
+            aucun = aucun && !changements[k].change[i];
+        }
+    }
+    if (aucun) {
+        Serial.println("   Aucun paramètre changé par set (ou tous remis à leur valeur d'origine).");
+        return;
+    }
+    Serial.println("   Changé par set (origine -> actuel). À entrer au panneau de chaque variateur pour le garder :");
+    for (size_t k = 0; k < nbChangements; k++) {
+        const Changement &c = changements[k];
+        bool un = false;
+        for (size_t i = 0; i < NB; i++) {
+            un = un || c.change[i];
+        }
+        if (!un) {
+            continue;                         // revenu à sa valeur d'origine (annule)
+        }
+        Serial.printf("   %s (%s) :", c.parametre->nom, c.parametre->role);
+        for (size_t i = 0; i < NB; i++) {
+            if (c.change[i]) {
+                Serial.printf("  M%u %u -> %u", MOTEURS[i], c.origine[i], c.actuelle[i]);
+            }
+        }
+        Serial.println();
+    }
+}
+
+/* retour : remet les valeurs d'avant les set (par exemple si un moteur vibre) */
+void retourOrigine()
+{
+    if (nbChangements == 0) {
+        Serial.println("   Rien à remettre.");
+        return;
+    }
+    bool tout = true;
+    for (size_t k = 0; k < nbChangements; k++) {
+        Changement &c = changements[k];
+        for (size_t i = 0; i < NB; i++) {
+            if (!c.change[i]) {
+                continue;
+            }
+            if (bus.ecrireParametre(MOTEURS[i], c.parametre->registre, c.origine[i])) {
+                Serial.printf("   M%u : %s remis à %u\n", MOTEURS[i], c.parametre->nom, c.origine[i]);
+                c.change[i] = false;
+            } else {
+                erreurBus();
+                tout = false;                 // gardé : retour pourra réessayer
+            }
+        }
+    }
+    if (tout) {
+        nbChangements = 0;
+    }
+    dernierSet.parametre = nullptr;
+}
+
+/* annule : remet le paramètre du dernier set à sa valeur d'avant ce set */
+bool annulerDernierSet()
+{
+    const Parametre *p = dernierSet.parametre;
+    if (p == nullptr) {
+        return false;
+    }
+    for (size_t i = 0; i < NB; i++) {
+        if (!dernierSet.fait[i]) {
+            continue;
+        }
+        if (!bus.ecrireParametre(MOTEURS[i], p->registre, dernierSet.avant[i])) {
+            erreurBus();
+            continue;
+        }
+        Serial.printf("   M%u : %s remis à %u\n", MOTEURS[i], p->nom, dernierSet.avant[i]);
+        for (size_t k = 0; k < nbChangements; k++) {
+            Changement &c = changements[k];
+            if (c.parametre == p && c.change[i]) {
+                c.actuelle[i] = dernierSet.avant[i];
+                c.change[i] = c.actuelle[i] != c.origine[i];
+            }
+        }
+    }
+    dernierSet.parametre = nullptr;
+    return true;
+}
+
+/* ------------------------- Surveillance des oscillations ------------------------- */
+
+/* Sous couple et au repos, la position de chaque bras est lue toutes les
+   SURVEILLANCE_PERIODE_MS. Un bras qui passe OSCILLATION_ALTERNANCES fois d'un côté à l'autre
+   de sa position de repos, à plus de OSCILLATION_PAS, en moins de OSCILLATION_FENETRE_MS,
+   oscille : le dernier set est annulé tout de suite (puis tous les set si ça continue).
+   Pousser un bras à la main l'écarte d'un seul côté : ce n'est pas compté. */
+constexpr int32_t OSCILLATION_PAS = 15;       // 0,54°
+constexpr uint8_t OSCILLATION_ALTERNANCES = 4;
+constexpr uint32_t OSCILLATION_FENETRE_MS = 3000;
+constexpr uint32_t SURVEILLANCE_PERIODE_MS = 25;
+
+bool surveillance = false;                    // après on, jusqu'à off
+bool reposConnu = false;
+int32_t repos[NB];
+int8_t cote[NB];
+uint8_t alternances[NB];
+uint32_t debutAlternancesMs[NB];
+uint32_t prochaineSurveillanceMs = 0;
+uint8_t reactions = 0;                        // oscillations d'affilée (remis à 0 par un set)
+
+void surveillerOscillations()
+{
+    const bool enMouvement = suivi.etat == EtatMouvement::EN_COURS || suivi.etat == EtatMouvement::FINITION;
+    if (!surveillance || enMouvement || (int32_t)(millis() - prochaineSurveillanceMs) < 0) {
+        return;
+    }
+    prochaineSurveillanceMs = millis() + SURVEILLANCE_PERIODE_MS;
+    int32_t pos[NB];
+    if (!bus.lirePositions(MOTEURS, NB, pos)) {
+        return;
+    }
+    if (!reposConnu) {
+        for (size_t i = 0; i < NB; i++) {
+            repos[i] = pos[i];
+            cote[i] = 0;
+            alternances[i] = 0;
+        }
+        reposConnu = true;
+        return;
+    }
+    for (size_t i = 0; i < NB; i++) {
+        const int32_t ecart = pos[i] - repos[i];
+        if (abs(ecart) <= OSCILLATION_PAS) {
+            continue;
+        }
+        const int8_t s = ecart > 0 ? 1 : -1;
+        if (cote[i] != 0 && s != cote[i]) {
+            if (alternances[i] == 0 || millis() - debutAlternancesMs[i] > OSCILLATION_FENETRE_MS) {
+                alternances[i] = 0;
+                debutAlternancesMs[i] = millis();
+            }
+            alternances[i]++;
+        }
+        cote[i] = s;
+        if (alternances[i] < OSCILLATION_ALTERNANCES) {
+            continue;
+        }
+        reactions++;
+        Serial.printf("\n   OSCILLATION détectée sur M%u (%+ld pas autour de son repos).\n", MOTEURS[i], (long)ecart);
+        if (reactions == 1 && annulerDernierSet()) {
+            Serial.println("   Dernier set annulé. Réessayer avec un plus petit pas (+10 à 20 %).");
+        } else if (reactions <= 2 && nbChangements > 0) {
+            Serial.println("   Toujours : retour à toutes les valeurs d'avant les set.");
+            retourOrigine();
+        } else {
+            Serial.println("   OSCILLATION PERSISTANTE : tenir les bras et taper off (ou arrêt d'urgence).");
+        }
+        reposConnu = false;
+        prochaineSurveillanceMs = millis() + 1000;    // laisser l'oscillation s'éteindre
+        return;
+    }
+}
+
+/* Réglages d'asservissement des 3 variateurs côte à côte (lecture seule, rien n'est écrit).
+   Valeurs brutes, comme au panneau. Une ligne marquée <-- diffère d'un variateur à l'autre. */
+void afficherReglages()
+{
+    Serial.print("   Param. ");
+    for (size_t i = 0; i < NB; i++) {
+        Serial.printf("      M%u", MOTEURS[i]);
+    }
+    Serial.println();
+    for (const Parametre &p : PARAMETRES) {
+        uint16_t valeur[NB];
+        bool lu[NB];
+        bool different = false;
+        Serial.printf("   %s ", p.nom);
+        for (size_t i = 0; i < NB; i++) {
+            lu[i] = bus.lireParametre(MOTEURS[i], p.registre, valeur[i]);
+            if (lu[i]) {
+                Serial.printf("  %6u", valeur[i]);
+            } else {
+                Serial.print("       ?");
+            }
+            if (i > 0 && (lu[i] != lu[0] || (lu[i] && valeur[i] != valeur[0]))) {
+                different = true;
+            }
+        }
+        Serial.printf("   %s%s\n", p.role, different ? "   <-- DIFFÉRENT" : "");
+    }
+    Serial.println("   (? = lecture refusée ou pas de réponse)");
 }
 
 void executer(char *ligne)
@@ -291,21 +728,38 @@ void executer(char *ligne)
         }
         Serial.println("   Arrêté : moteurs sous couple, bras tenus.");
         fin_annoncee = true;
+        reposConnu = false;
         afficherPositions();
     } else if (enMouvement) {
         Serial.println("   Mouvement en cours : stop pour l'arrêter, ou attendre la fin.");
     } else if (strcmp(ligne, "on") == 0) {
         if (bus.preparerRobot(MOTEURS, NB)) {
+            surveillance = true;              // oscillations surveillées au repos
+            reposConnu = false;
             Serial.println("   Moteurs sous couple : ils tiennent leurs bras.");
             afficherPositions();
         } else {
             erreurBus();
         }
+    } else if (strcmp(ligne, "regl") == 0) {
+        afficherReglages();
+    } else if (strncmp(ligne, "set ", 4) == 0) {
+        commandeSet(ligne);
+        reactions = 0;
+    } else if (strcmp(ligne, "annule") == 0) {
+        if (!annulerDernierSet()) {
+            Serial.println("   Aucun set à annuler.");
+        }
+    } else if (strcmp(ligne, "modifs") == 0) {
+        afficherChangements();
+    } else if (strcmp(ligne, "retour") == 0) {
+        retourOrigine();
     } else if (strcmp(ligne, "go") == 0) {
         lancer();
     } else if (strcmp(ligne, "off") == 0) {
         Serial.println("   COUPURE du couple des 3 moteurs : les bras retombent.");
         prevu = false;
+        surveillance = false;
         bus.couperTous(MOTEURS, NB);
     } else if (ligne[0] == 'j') {
         const bool enPas = ligne[1] == 'p';
@@ -330,7 +784,7 @@ void executer(char *ligne)
         }
         preparer(v);
     } else {
-        Serial.println("   Commandes : on | j θ1 θ2 θ3 | jp p1 p2 p3 | go | stop | off | Entrée");
+        Serial.println("   Commandes : on | j θ1 θ2 θ3 | jp p1 p2 p3 | go | stop | regl | set Cxx.yy v | annule | modifs | retour | off | Entrée");
     }
 }
 
@@ -341,14 +795,25 @@ void setup()
     }
     delay(500);
     bus.begin(115200);                        // rien n'est écrit dans les variateurs ici
+    bus.toleranceArrivee = TOLERANCE_PAS;
+    bus.delaiArriveeMs = DELAI_ARRIVEE_MS;
+    /* Même mode de segments que celui déjà réglé (par main.cpp) : sinon on (preparerRobot)
+       voudrait changer C11.00, ce qui demande de couper le couple */
+    uint16_t modeSegments = 4;
+    if (bus.lireParametre(MOTEURS[0], 0x1100, modeSegments) && modeSegments == 0) {
+        bus.attenteEntreSegments = true;
+    }
     Serial.println("\n=== Mouvement articulaire des 3 bras (bibliothèque A6RS) ===");
-    Serial.println("Commandes : on | j θ1 θ2 θ3 | jp p1 p2 p3 | go | stop | off | Entrée");
+    Serial.println("Commandes : on | j θ1 θ2 θ3 | jp p1 p2 p3 | go | stop | regl | set Cxx.yy v | annule | modifs | retour | off | Entrée");
     afficherPositions();
 }
 
 void loop()
 {
     /* Suivi du mouvement, sans bloquer : stop reste possible */
+    if (suivi.etat == EtatMouvement::EN_COURS) {
+        mesurerMiParcours();
+    }
     if (suivi.etat == EtatMouvement::EN_COURS || suivi.etat == EtatMouvement::FINITION) {
         bus.suivreMouvement(suivi);
     }
@@ -362,10 +827,14 @@ void loop()
             Serial.println();
         } else {
             erreurBus();
-            Serial.println("   Moteurs arrêtés, toujours sous couple.");
+            Serial.println("   Moteurs arrêtés, toujours sous couple. Souvent : fin trop lente (réglage C00.06 /"
+                           " C00.05 trop mou), le moteur peut encore arriver après.");
         }
+        afficherDiagnostic();
         afficherPositions();
+        reposConnu = false;                   // nouvelle position de repos
     }
+    surveillerOscillations();
 
     static char ligne[64];
     static size_t n = 0;

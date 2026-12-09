@@ -187,12 +187,12 @@ def _verifier_nb_echantillons(n):
 # ============================================================================
 
 # Boîte que la bride ne doit jamais quitter : mm, repère de la base (x, y horizontaux,
-# z négatif sous la base). Cube de 300 mm centré sous le robot.
-# Avec la géométrie de DeltaCoord, un carré de 300 x 300 mm n'est entièrement atteignable
-# (angles des bras entre -90° et +90°) que pour z entre -230 et -530 mm : le cube occupe
-# toute cette hauteur. À réduire si la table ou un obstacle est plus haut que z = -530 mm.
-CADRE_MIN_MM = (-150.0, -150.0, -530.0)
-CADRE_MAX_MM = (150.0, 150.0, -230.0)
+# z négatif sous la base). Le même cadre que src/main.cpp du Teensy.
+# Il n'est pas atteignable partout (butées des bras du Teensy : -40° à 95°) : carré de
+# ±200 mm entier pour z de -325 à -475 mm ; ±145 mm à -300 ; ±185 à -500, ±145 à -550,
+# ±80 à -600. Hors de ça, le Teensy refuse les points (butées des bras).
+CADRE_MIN_MM = (-200.0, -200.0, -600.0)
+CADRE_MAX_MM = (200.0, 200.0, -300.0)
 
 
 def verifier_cadre(angles):

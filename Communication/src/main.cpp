@@ -21,14 +21,37 @@
  *                         horizontal, θ > 0 vers le bas), duree_ms = pas de temps (le même partout)
  *   END_MATRIX            -> MATRIX_DONE : mouvement lancé, ou mis en file si un autre est en cours
  *                            ERROR_... : refusé, la raison est dans le message
+ *                         JOINT : les variateurs ne font que départ -> arrivée (un trapèze par
+ *                         moteur). UNE matrice JOINT = UN mouvement : plusieurs mouvements (ex. un
+ *                         aller-retour) dans la même matrice sont refusés (ERROR_JOINT_PLUSIEURS_
+ *                         MOUVEMENTS) ; envoyer une matrice par mouvement, elles sont enchaînées.
+ *                         LINEAIRE : le chemin est suivi (16 segments).
  *   STOP                  -> STOPPED : FIN DE COMMUNICATION seulement (fonctionrasp.py l'envoie
  *                            juste après MATRIX_DONE) : le robot CONTINUE son mouvement
  *   OPEN n | CLOSE n      -> OK OPEN n | OK CLOSE n (pince : voir commanderPince)
+ *   HOMING                -> MATRIX_DONE ou ERROR_... : mouvement JOINT vers HOMING_DEG (0 0 0,
+ *                            bras horizontaux). Le Teensy fabrique lui-même la liste de points,
+ *                            qui passe par les mêmes vérifications qu'une matrice reçue.
  *   autre ligne           (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
  *
+ * Commandes du PC seulement (moniteur série, majuscules ou minuscules) :
+ *   homing                comme HOMING ci-dessus
+ *   pos                   une ligne : angles des bras, pas des variateurs, position x y z de la bride
+ *   live                  la même ligne en continu (toutes les PERIODE_LIVE_MS) ; live encore : arrêt
+ *   live 100              en continu, toutes les 100 ms (50 à 5000)
+ *   arret                 arrête le mouvement en cours et vide la file : moteurs SOUS COUPLE, bras
+ *                         tenus (dit au Raspberry au prochain PING)
+ *   regl                  réglages d'asservissement des 3 variateurs côte à côte (lecture seule),
+ *                         <-- DIFFERENT si un paramètre n'a pas la même valeur partout
+ *   off                   COUPE LE COUPLE des moteurs (les bras retombent) : demande confirmation,
+ *                         taper oui dans les 10 s (toute autre ligne annule). Le robot reste
+ *                         ensuite hors couple (PING : ERROR) jusqu'à la commande on.
+ *   on                    remet les moteurs sous couple, là où sont les bras, et le robot PRET
+ *   ? ou Entrée           état du robot
+ *
  * Sécurités : le robot ne lâche jamais ses bras.
- *   - Le couple n'est JAMAIS coupé par ce programme : un arrêt relâche seulement DI6, les
- *     moteurs tiennent leur position.
+ *   - Le couple n'est jamais coupé par ce programme, SAUF par la commande off du PC, après
+ *     confirmation : un arrêt relâche seulement DI6, les moteurs tiennent leur position.
  *   - Chaque matrice est vérifiée avant d'être acceptée : angles dans les butées, vitesse,
  *     configuration possible pour le delta (cinématique de DeltaCoord), arrivée dans le
  *     cadre de travail, départ = position du robot (ou fin du mouvement précédent).
@@ -51,6 +74,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* ============================ RÉGLAGES ============================ */
 
@@ -64,16 +88,48 @@ const int32_t ZERO_PAS[NB_AXES] = {5000, 5000, 5000};            // position à 
 const int8_t SENS[NB_AXES] = {1, 1, 1};                          // +1 : θ augmente avec la position
 const double ANGLE_MIN_DEG[NB_AXES] = {-40.0, -40.0, -40.0};     // butées logicielles (à adapter)
 const double ANGLE_MAX_DEG[NB_AXES] = {95.0, 95.0, 95.0};        // bras pendants au repos : 90°
+constexpr int32_t TOLERANCE_ARRIVEE_PAS = 25;   // "arrivé" à moins de 25 pas (0,9°) de la cible
+constexpr uint32_t DELAI_ARRIVEE_MS = 6000;     // laissé après la durée prévue : avec le réglage actuel
+                                                // (C00.06 à 100 %), les derniers pas sont lents
 constexpr double VITESSE_MAX_DEG_S = 90.0;      // vitesse max d'un axe dans une matrice (= 15 tr/min)
 constexpr uint16_t VITESSE_LIMITE_RPM = 15;     // la même limite, pour la bibliothèque
-constexpr double ERREUR_LIGNE_MAX_DEG = 2.0;    // ligne refusée si un moteur s'écarte de plus de 2°
-                                                // (environ 7 mm au bout d'un bras) de sa trajectoire :
-                                                // le variateur n'accepte que des tr/min ENTIERS
-                                                // (1 tr/min = 6°/s), les moteurs lents vont trop vite
+constexpr uint32_t RAMPE_SEGMENT_MS = 5000;     // rampes entre deux segments d'une ligne. C11.0A est
+                                                // le temps pour aller de 0 à 1000 tr/min : 5000 ms
+                                                // donnent environ 15 ms à 3 tr/min
+constexpr bool ATTENTE_ENTRE_SEGMENTS = false;  // true : segments en mode C11.00 = 0, chaque moteur ATTEND
+                                                // l'instant prévu à la fin de chaque segment. Les 3 bras
+                                                // restent à l'heure (même un bras qui devrait tourner
+                                                // sous 1 tr/min) mais s'arrêtent à chaque segment
+                                                // (à-coups). Pour changer : bras au repos, variateurs
+                                                // ÉTEINTS puis rallumés (réglage "At stop"), puis Teensy.
+                                                // À valider sur le robot.
+constexpr uint32_t UNITES_DUREE_MS = 1000;     // trajectoire d'au moins 1 s qui ne bouge aucun bras
+constexpr double UNITES_EXCURSION_DEG = 1.0;    // de 1° : angles reçus en degrés au lieu de centièmes
+constexpr int32_t TOLERANCE_JOINT_PAS = 3;      // JOINT : un point peut dépasser de 3 pas (0,1°) l'intervalle
+                                                // départ-arrivée de son axe (arrondis des angles reçus)
+constexpr double ECART_LIGNE_MAX_MM = 15.0;      // ligne refusée si la bride s'écarte de plus de 15 mm du
+                                                // chemin demandé : le variateur n'accepte que des tr/min
+                                                // ENTIERS (1 tr/min = 6°/s), chaque moteur est un peu en
+                                                // avance ou en retard ; si les 3 le sont de la même façon
+                                                // (ex. ligne verticale au centre), la bride reste sur la ligne
+constexpr size_t CHEMIN_MAX = 200;              // points du chemin demandé gardés pour ce calcul
+constexpr size_t ECHANTILLONS_LIGNE = 1000;     // instants où la bride réelle est calculée
+
+/* HOMING : position de référence des bras et allure du mouvement (comme test_joint) */
+const double HOMING_DEG[NB_AXES] = {0.0, 0.0, 0.0};   // bras horizontaux : bride à z = -342,5 mm
+constexpr double HOMING_VITESSE_DEG_S = 20.0;   // 20°/s = 3,3 tr/min
+constexpr double HOMING_ACCEL_DEG_S2 = 40.0;
+constexpr double HOMING_DUREE_MIN_S = 0.5;
+constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
+
+constexpr uint32_t PERIODE_LIVE_MS = 200;       // affichage en continu sur le PC (5 lignes/s)
 
 /* Cadre de travail de la bride (mm, repère de la base), comme trajectoires4Axes.py */
-const double CADRE_MIN_MM[3] = {-150.0, -150.0, -530.0};
-const double CADRE_MAX_MM[3] = {150.0, 150.0, -230.0};
+/* Le cadre n'est pas atteignable partout (butées des bras -40° à 95°) : carré ±250 mm entier de
+   z = -600 à -250. Hors de ça, les
+   points sont refusés par les butées (ERROR_ANGLE_HORS_BUTEES). */
+const double CADRE_MIN_MM[3] = {-250.0, -250.0, -600.0};
+const double CADRE_MAX_MM[3] = {250.0, 250.0, -250.0};
 
 /* Géométrie du robot (mm), comme Coords/DeltaCoord_fixed (1).py */
 constexpr double W_BASE = 100.0;
@@ -144,6 +200,15 @@ struct LecteurLigne {
 LecteurLigne lignePi;
 LecteurLigne lignePC;
 bool pcConnecte = false;
+
+constexpr uint32_t CONFIRMATION_OFF_MS = 10000; // off : oui à taper dans les 10 s
+bool coupleCoupe = false;                       // couple coupé par off : pas de remise automatique
+bool offEnAttente = false;                      // off tapé, oui attendu
+uint32_t offDemandeMs = 0;
+
+bool affichageContinu = false;                  // commande live du PC
+uint32_t periodeLiveMs = PERIODE_LIVE_MS;
+uint32_t prochainAffichageMs = 0;
 
 /* ------------------------- Journal et réponses ------------------------- */
 
@@ -373,7 +438,7 @@ void essayerReprise()
             return;
         }
     }
-    if (!bus.preparerRobot(ADRESSES, NB_AXES)) {
+    if (!bus.preparerRobot(ADRESSES, NB_AXES, RAMPE_SEGMENT_MS)) {
         versAscii(erreurBus(), raison, sizeof(raison));
         journal("Remise en marche impossible : %s", raison);
         return;
@@ -547,12 +612,266 @@ bool verifierTrajectoire(char *message, size_t taille)
     return true;
 }
 
+/* JOINT : chaque variateur fait UN trapèze, du premier au dernier point ; les points du milieu
+   ne sont pas suivis. Ils doivent donc rester, sur chaque axe, entre le départ et l'arrivée.
+   Sinon la matrice contient plusieurs mouvements (ex. un aller-retour) : le robot irait
+   directement du départ à l'arrivée, autre chose que le chemin reçu et vérifié. */
+bool verifierJoint(char *message, size_t taille)
+{
+    const size_t dernier = rx.nbPoints - 1;
+    int32_t pire = 0;                           // plus grand dépassement (pas)
+    size_t pireAxe = 0, pirePoint = 0;
+    for (size_t a = 0; a < NB_AXES; a++) {
+        const int32_t debut = positions[a];
+        const int32_t fin = positions[dernier * NB_AXES + a];
+        for (size_t k = 1; k < dernier; k++) {
+            const int32_t p = positions[k * NB_AXES + a];
+            const int32_t depassement = max(min(debut, fin) - p, p - max(debut, fin));
+            if (depassement > pire) {
+                pire = depassement;
+                pireAxe = a;
+                pirePoint = k;
+            }
+        }
+    }
+    if (pire <= TOLERANCE_JOINT_PAS) {
+        return true;
+    }
+    snprintf(message, taille,
+             "ERROR_JOINT_PLUSIEURS_MOUVEMENTS (axe %u : %.2f deg au point %u, depart %.2f, arrivee %.2f). "
+             "Un JOINT ne fait que depart -> arrivee : une matrice JOINT par mouvement",
+             (unsigned)(pireAxe + 1), angleDe(pireAxe, positions[pirePoint * NB_AXES + pireAxe]),
+             (unsigned)(pirePoint + 1), angleDe(pireAxe, positions[pireAxe]),
+             angleDe(pireAxe, positions[dernier * NB_AXES + pireAxe]));
+    return false;
+}
+
+/* Angles reçus en DEGRÉS au lieu de CENTIÈMES : anciennes versions de fonctionrasp.py,
+   round(angle) au lieu de round(angle * 100). Le robot bougerait 100 fois trop peu (vu sur le
+   robot : 15° demandés, 0,15° faits). Repéré à une trajectoire longue dont aucun bras ne
+   s'écarte de 1° : à 1°/s au moins, le Raspberry ne prévoit jamais ça. Pas de contrôle si
+   l'axe 4 bouge (une rotation seule du plateau laisse les bras immobiles). */
+bool verifierUnites(char *message, size_t taille)
+{
+    const double dureeMs = (rx.nbPoints - 1) * (double)rx.pasMs;
+    if (rx.axe4Ignore || dureeMs < UNITES_DUREE_MS) {
+        return true;
+    }
+    double excursion = 0.0;                     // degrés, plus grand écart d'un bras à son départ
+    for (size_t k = 1; k < rx.nbPoints; k++) {
+        for (size_t a = 0; a < NB_AXES; a++) {
+            excursion = max(excursion, fabs((double)positions[k * NB_AXES + a] - positions[a]) * 360.0 / pasParTour[a]);
+        }
+    }
+    if (excursion >= UNITES_EXCURSION_DEG) {
+        return true;
+    }
+    snprintf(message, taille,
+             "ERROR_UNITES (%.0f ms pour %.2f deg au plus : angles attendus en CENTIEMES de degre, "
+             "round(angle*100), ex. 1517 pour 15.17 deg)",
+             dureeMs, excursion);
+    return false;
+}
+
+/* Journal du PC : d'où part et où arrive la trajectoire reçue */
+void journalExtremites()
+{
+    const size_t dernier = rx.nbPoints - 1;
+    double a0[3], a1[3], p0[3], p1[3];
+    for (int b = 0; b < 3; b++) {
+        a0[b] = angleDe(b, positions[b]);
+        a1[b] = angleDe(b, positions[dernier * NB_AXES + b]);
+    }
+    journal("   Depart (%.2f, %.2f, %.2f) deg -> arrivee (%.2f, %.2f, %.2f) deg", a0[0], a0[1], a0[2], a1[0], a1[1],
+            a1[2]);
+    if (directe(a0, p0) && directe(a1, p1)) {
+        journal("   Bride (%.1f, %.1f, %.1f) -> (%.1f, %.1f, %.1f) mm", p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+    }
+}
+
+/* Position (impulsions) d'un moteur à l'instant t (ms) : en ligne droite entre ses coins
+   coins[0..n], atteints aux instants temps[0..n] ; avant le début, coins[0] ; après, coins[n] */
+double positionA(const int32_t coins[], const double temps[], size_t n, double t)
+{
+    if (t <= temps[0]) {
+        return coins[0];
+    }
+    for (size_t k = 0; k < n; k++) {
+        if (t <= temps[k + 1]) {
+            const double duree = temps[k + 1] - temps[k];
+            const double f = (duree > 0.0) ? (t - temps[k]) / duree : 1.0;
+            return coins[k] + f * (coins[k + 1] - coins[k]);
+        }
+    }
+    return coins[n];
+}
+
+/* Distance (mm) du point p au segment [a, b] */
+double distanceSegment(const double p[3], const double a[3], const double b[3])
+{
+    double ab[3], ap[3];
+    double ab2 = 0.0, produit = 0.0;
+    for (int k = 0; k < 3; k++) {
+        ab[k] = b[k] - a[k];
+        ap[k] = p[k] - a[k];
+        ab2 += ab[k] * ab[k];
+        produit += ab[k] * ap[k];
+    }
+    const double f = (ab2 > 0.0) ? constrain(produit / ab2, 0.0, 1.0) : 0.0;
+    double d2 = 0.0;
+    for (int k = 0; k < 3; k++) {
+        const double e = ap[k] - f * ab[k];
+        d2 += e * e;
+    }
+    return sqrt(d2);
+}
+
+/* LINEAIRE : plus grand écart (mm) entre la bride RÉELLE et le chemin demandé.
+   Chaque moteur fait ses 16 segments à des tr/min entiers : il passe ses coins un peu en
+   avance ou en retard (A6RSPlanif::segments). La bride réelle à un instant = cinématique
+   directe des 3 positions réelles à cet instant ; on mesure sa distance au chemin demandé
+   (la bride aux points reçus). Un décalage commun aux 3 moteurs laisse la bride SUR la
+   ligne (un peu en avance ou en retard) : il ne compte pas. Ne tient pas compte du retard
+   d'asservissement des moteurs (réglage des variateurs), seulement des tr/min entiers. */
+constexpr size_t COINS_MAX = 2 * A6RS_MAX_SEGMENTS + 1;
+
+/* Mouvement réel prévu du moteur a (impulsions aux instants temps[], en ligne droite entre
+   deux) : 16 segments à des tr/min entiers, enchaînés (mode 4), ou chacun suivi d'une attente
+   jusqu'à son instant prévu (mode 0, bus.attenteEntreSegments). nb : nombre de coins.
+   false si un segment dépasserait la vitesse limite. */
+bool modeleMoteur(const A6RSMouvement &m, size_t a, int32_t coins[COINS_MAX], double temps[COINS_MAX], size_t &nb)
+{
+    constexpr size_t NS = A6RS_MAX_SEGMENTS;
+    int32_t points[NS + 1];
+    points[0] = m.depart[a];
+    for (size_t k = 0; k < NS; k++) {
+        points[k + 1] = m.fins[a][k];
+    }
+    int32_t deplacements[NS];
+    uint16_t vitesses[NS];
+    uint32_t attentes[NS];
+    double finsMs[NS];
+    coins[0] = points[0];
+    temps[0] = 0.0;
+    nb = 1;
+    if (!bus.attenteEntreSegments) {
+        if (A6RSPlanif::segments(points, NS, pasParTour[a], m.dureeSegmentMs, VITESSE_LIMITE_RPM, deplacements,
+                                 vitesses, finsMs) < 0.0) {
+            return false;
+        }
+        for (size_t k = 0; k < NS; k++) {
+            coins[nb] = points[k + 1];
+            temps[nb++] = finsMs[k];
+        }
+        return true;
+    }
+    if (A6RSPlanif::segmentsAvecAttente(points, NS, pasParTour[a], m.dureeSegmentMs, VITESSE_LIMITE_RPM,
+                                        RAMPE_SEGMENT_MS, bus.rampeJusqua1000Rpm, deplacements, vitesses, attentes,
+                                        finsMs) < 0.0) {
+        return false;
+    }
+    for (size_t k = 0; k < NS; k++) {
+        coins[nb] = points[k + 1];              // fin du déplacement k
+        temps[nb++] = finsMs[k];
+        coins[nb] = points[k + 1];              // fin de son attente
+        temps[nb++] = finsMs[k] + attentes[k];
+    }
+    return true;
+}
+
+double ecartLigneMm(const A6RSMouvement &m, double *finMs = nullptr)
+{
+    int32_t coins[NB_AXES][COINS_MAX];
+    double temps[NB_AXES][COINS_MAX];
+    size_t nb[NB_AXES];
+    double fin = 0.0;
+    for (size_t a = 0; a < NB_AXES; a++) {
+        if (!modeleMoteur(m, a, coins[a], temps[a], nb[a])) {
+            return 1e9;                         // vitesse limite dépassée (refusé avant ou après)
+        }
+        fin = max(fin, temps[a][nb[a] - 1]);
+    }
+    /* Chemin demandé : la bride aux points reçus, CHEMIN_MAX au plus (le dernier toujours) */
+    static double chemin[CHEMIN_MAX][3];
+    size_t nc = 0;
+    const size_t saut = (rx.nbPoints + CHEMIN_MAX - 2) / (CHEMIN_MAX - 1);
+    for (size_t k = 0; nc < CHEMIN_MAX; k += saut) {
+        const size_t p = min(k, rx.nbPoints - 1);
+        double angle[3];
+        for (int b = 0; b < 3; b++) {
+            angle[b] = angleDe(b, positions[p * NB_AXES + b]);
+        }
+        if (!directe(angle, chemin[nc])) {
+            return 1e9;                         // configuration impossible (déjà refusé avant)
+        }
+        nc++;
+        if (p == rx.nbPoints - 1) {
+            break;
+        }
+    }
+    /* Bride réelle à ECHANTILLONS_LIGNE + 1 instants, distance au chemin */
+    double ecart = 0.0;
+    for (size_t s = 0; s <= ECHANTILLONS_LIGNE; s++) {
+        const double t = fin * s / ECHANTILLONS_LIGNE;
+        double angle[3], p[3];
+        for (int b = 0; b < 3; b++) {
+            angle[b] = SENS[b] * (positionA(coins[b], temps[b], nb[b] - 1, t) - ZERO_PAS[b]) * 360.0 / pasParTour[b];
+        }
+        if (!directe(angle, p)) {
+            return 1e9;
+        }
+        double distance = (nc == 1) ? distanceSegment(p, chemin[0], chemin[0]) : 1e9;
+        for (size_t c = 0; c + 1 < nc; c++) {
+            distance = min(distance, distanceSegment(p, chemin[c], chemin[c + 1]));
+        }
+        ecart = max(ecart, distance);
+    }
+    if (finMs) {
+        *finMs = fin;                           // fin du dernier moteur, selon le modèle
+    }
+    return ecart;
+}
+
+/* Journal du PC, ligne refusée : quels bras devraient tourner sous 1 tr/min (le minimum du
+   variateur) et finissent donc trop tôt. Typique : un bras qui bouge à peine pendant la ligne. */
+void journalBrasLents(const A6RSMouvement &m)
+{
+    if (bus.attenteEntreSegments) {
+        return;                                 // avec attente, un bras lent reste à l'heure
+    }
+    for (size_t a = 0; a < NB_AXES; a++) {
+        int32_t coins[A6RS_MAX_SEGMENTS + 1];
+        coins[0] = m.depart[a];
+        for (size_t k = 0; k < A6RS_MAX_SEGMENTS; k++) {
+            coins[k + 1] = m.fins[a][k];
+        }
+        int32_t deplacements[A6RS_MAX_SEGMENTS];
+        uint16_t vitesses[A6RS_MAX_SEGMENTS];
+        double finsMs[A6RS_MAX_SEGMENTS];
+        if (A6RSPlanif::segments(coins, A6RS_MAX_SEGMENTS, pasParTour[a], m.dureeSegmentMs, VITESSE_LIMITE_RPM,
+                                 deplacements, vitesses, finsMs) < 0.0) {
+            continue;
+        }
+        unsigned lents = 0;
+        for (size_t k = 0; k < A6RS_MAX_SEGMENTS; k++) {
+            const double voulue = abs(deplacements[k]) * 60000.0 / ((double)pasParTour[a] * m.dureeSegmentMs);
+            lents += (deplacements[k] != 0 && voulue < 1.0) ? 1 : 0;
+        }
+        if (lents > 0) {
+            journal("   Bras %u : %u segments sur 16 demandent moins de 1 tr/min (minimum du variateur) : fini a %.0f ms "
+                    "au lieu de %lu", (unsigned)(a + 1), lents, finsMs[A6RS_MAX_SEGMENTS - 1],
+                    (unsigned long)(A6RS_MAX_SEGMENTS * m.dureeSegmentMs));
+        }
+    }
+}
+
+void accepterMatrice(Source source);
+
 void terminerMatrice(Source source)
 {
     rx.active = false;
     journal("%s -> Teensy : END_MATRIX (%u points, pas %ld ms)", nomSource(source), (unsigned)rx.nbPoints,
             (long)rx.pasMs);
-    char message[192];
     if (rx.erreur[0] != '\0') {
         repondre(source, rx.erreur);
         return;
@@ -565,12 +884,29 @@ void terminerMatrice(Source source)
         repondre(source, "ERROR_TYPE_MANQUANT (TYPE JOINT ou TYPE LINEAIRE avant START_MATRIX)");
         return;
     }
+    accepterMatrice(source);
+}
+
+/* Trajectoire complète dans positions[] (rx.type, rx.nbPoints, rx.pasMs) : vérifiée, puis
+   lancée ou mise en file. Une seule réponse : MATRIX_DONE ou ERROR_... */
+void accepterMatrice(Source source)
+{
+    char message[192];
     if (etat != EtatRobot::PRET) {
         snprintf(message, sizeof(message), "ERROR_ROBOT_PAS_PRET : %s", raison);
         repondre(source, message);
         return;
     }
+    journalExtremites();
+    if (!verifierUnites(message, sizeof(message))) {
+        repondre(source, message);
+        return;
+    }
     if (!verifierTrajectoire(message, sizeof(message))) {
+        repondre(source, message);
+        return;
+    }
+    if (rx.type == TypeMouvement::JOINT && !verifierJoint(message, sizeof(message))) {
         repondre(source, message);
         return;
     }
@@ -595,21 +931,40 @@ void terminerMatrice(Source source)
         repondre(source, "ERROR_TRAJECTOIRE_TROP_COURTE (16 ms au moins)");
         return;
     }
-    if (rx.type == TypeMouvement::LINEAIRE && m.ecartMaxMs < 0.0) {
+    /* JOINT aussi en 16 segments (bus.jointEnSegments) : les moteurs suivent les points reçus et
+       restent synchronisés ; seuls les JOINT de moins de 16 ms restent un trapèze par moteur */
+    const bool enSegments = rx.type == TypeMouvement::LINEAIRE || (bus.jointEnSegments && m.dureeSegmentMs > 0);
+    bool vitesseOk = !(enSegments && m.ecartMaxMs < 0.0);
+    for (size_t a = 0; a < NB_AXES && vitesseOk && enSegments && bus.attenteEntreSegments; a++) {
+        int32_t coins[COINS_MAX];               // avec attente : vitesses un peu plus hautes
+        double temps[COINS_MAX];
+        size_t nb;
+        vitesseOk = modeleMoteur(m, a, coins, temps, nb);
+    }
+    if (!vitesseOk) {
         snprintf(message, sizeof(message), "ERROR_VITESSE (un segment depasse %u tr/min)", VITESSE_LIMITE_RPM);
         repondre(source, message);
         return;
     }
-    if (rx.type == TypeMouvement::LINEAIRE && m.erreurMaxDeg > ERREUR_LIGNE_MAX_DEG) {
-        snprintf(message, sizeof(message),
-                 "ERROR_LIGNE_IMPRECISE (un moteur s'ecarterait de %.1f deg > %.1f : bras trop lents pour les "
-                 "tr/min entiers du variateur, augmenter la vitesse ou faire un mouvement JOINT)",
-                 m.erreurMaxDeg, ERREUR_LIGNE_MAX_DEG);
-        repondre(source, message);
-        return;
+    double finModeleMs = 0.0;                   // fin prévue du dernier moteur (tr/min entiers, rampes)
+    if (rx.type == TypeMouvement::JOINT && enSegments) {
+        const double ecartMm = ecartLigneMm(m, &finModeleMs);
+        journal("   Joint en 16 segments%s : bride a %.1f mm au plus du chemin prevu ; fin prevue a %.0f ms (%.0f demandees)",
+                bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
     }
     if (rx.type == TypeMouvement::LINEAIRE) {
-        journal("   Ligne : ecart max d'un moteur %.2f deg (tr/min entiers)", m.erreurMaxDeg);
+        const double ecartMm = ecartLigneMm(m, &finModeleMs);
+        if (ecartMm > ECART_LIGNE_MAX_MM) {
+            snprintf(message, sizeof(message),
+                     "ERROR_LIGNE_IMPRECISE (la bride s'ecarterait de %.1f mm > %.1f du chemin : bras trop lents "
+                     "pour les tr/min entiers du variateur, augmenter la vitesse ou faire un mouvement JOINT)",
+                     ecartMm, ECART_LIGNE_MAX_MM);
+            journalBrasLents(m);
+            repondre(source, message);
+            return;
+        }
+        journal("   Ligne%s : bride a %.2f mm au plus du chemin ; fin prevue a %.0f ms (%.0f demandees)",
+                bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
     }
     if (rx.axe4Ignore) {
         journal("   (axe 4 = servo Dynamixel, pas encore pilote : colonne 4 ignoree)");
@@ -634,6 +989,71 @@ void terminerMatrice(Source source)
     }
     repondre(source, "MATRIX_DONE");
     journal("   Mouvement %s mis en file (%u en attente)", nomType(m.type), (unsigned)fileTaille);
+}
+
+/* ------------------------- Homing ------------------------- */
+
+/* Mouvement JOINT de la position actuelle vers HOMING_DEG. Le codeur est absolu (zéro réglé
+   au variateur) : pas de recherche d'origine, on va simplement à la pose de référence.
+   Le Teensy fabrique la liste de points comme le ferait le Raspberry (un point toutes les
+   HOMING_PAS_MS, profil trapézoïdal, les 3 bras partent et arrivent ensemble), puis la
+   traite comme une matrice reçue : mêmes vérifications, même lancement. */
+void lancerHoming(Source source)
+{
+    journal("%s -> Teensy : HOMING", nomSource(source));
+    char message[192];
+    if (etat != EtatRobot::PRET) {
+        snprintf(message, sizeof(message), "ERROR_ROBOT_PAS_PRET : %s", raison);
+        repondre(source, message);
+        return;
+    }
+    if (rx.active) {
+        repondre(source, "ERROR_HOMING (une matrice est en cours de reception)");
+        return;
+    }
+    if (enMouvement() || fileTaille > 0) {
+        repondre(source, "ERROR_HOMING (mouvement en cours : attendre la fin, ou arret depuis le PC)");
+        return;
+    }
+    int32_t depart[NB_AXES];
+    if (!bus.lirePositions(ADRESSES, NB_AXES, depart)) {
+        snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS : %s", erreurBus());
+        repondre(source, message);
+        return;
+    }
+    int32_t cible[NB_AXES];
+    double distanceMax = 0.0;                   // degrés, le bras qui a le plus à faire
+    for (size_t a = 0; a < NB_AXES; a++) {
+        cible[a] = A6RSPlanif::impulsionsDepuisAngle(HOMING_DEG[a], ZERO_PAS[a], SENS[a], pasParTour[a]);
+        distanceMax = max(distanceMax, fabs(HOMING_DEG[a] - angleDe(a, depart[a])));
+    }
+    const double tMin = max(HOMING_DUREE_MIN_S,
+                            A6RSPlanif::tempsMinTrapeze(distanceMax, HOMING_VITESSE_DEG_S, HOMING_ACCEL_DEG_S2));
+    const size_t intervalles = (size_t)ceil(tMin * 1000.0 / HOMING_PAS_MS);
+    if (intervalles + 1 > MAX_POINTS) {
+        repondre(source, "ERROR_HOMING (mouvement trop long)");
+        return;
+    }
+    const double T = intervalles * HOMING_PAS_MS / 1000.0;
+    for (size_t k = 0; k <= intervalles; k++) {
+        /* Même fraction du trajet pour les 3 bras à chaque instant */
+        const double fraction = (distanceMax > 0.0)
+            ? A6RSPlanif::profilTrapeze(k * HOMING_PAS_MS / 1000.0, distanceMax, T, HOMING_ACCEL_DEG_S2) / distanceMax
+            : 1.0;
+        for (size_t a = 0; a < NB_AXES; a++) {
+            positions[k * NB_AXES + a] = depart[a] + (int32_t)lround((cible[a] - depart[a]) * fraction);
+        }
+    }
+    journal("   Homing : (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f) deg en %.2f s (%u points)", angleDe(0, depart[0]),
+            angleDe(1, depart[1]), angleDe(2, depart[2]), HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2], T,
+            (unsigned)(intervalles + 1));
+    rx = Reception();                           // rx.active reste false : rien n'est en réception
+    rx.source = source;
+    rx.typeConnu = true;
+    rx.type = TypeMouvement::JOINT;
+    rx.nbPoints = intervalles + 1;
+    rx.pasMs = HOMING_PAS_MS;
+    accepterMatrice(source);
 }
 
 /* ------------------------- Pince ------------------------- */
@@ -694,6 +1114,195 @@ void afficherEtat()
     }
 }
 
+/* Angles des bras, pas des variateurs et position de la bride, sur une ligne du PC.
+   false si un variateur ne répond pas. */
+bool afficherPose()
+{
+    for (size_t a = 0; a < NB_AXES; a++) {
+        if (pasParTour[a] <= 0 && !bus.lireImpulsionsParTour(ADRESSES[a], pasParTour[a])) {
+            pasParTour[a] = 0;
+            journal("POS : lecture impossible (%s)", erreurBus());
+            return false;
+        }
+    }
+    int32_t pos[NB_AXES];
+    if (!bus.lirePositions(ADRESSES, NB_AXES, pos)) {
+        journal("POS : lecture impossible (%s)", erreurBus());
+        return false;
+    }
+    double angle[3], p[3];
+    for (size_t a = 0; a < NB_AXES; a++) {
+        angle[a] = angleDe(a, pos[a]);
+    }
+    char bride[64];
+    if (directe(angle, p)) {
+        snprintf(bride, sizeof(bride), "x %+6.1f  y %+6.1f  z %+6.1f mm", p[0], p[1], p[2]);
+    } else {
+        snprintf(bride, sizeof(bride), "configuration impossible (zero ?)");
+    }
+    journal("POS  bras %+7.2f %+7.2f %+7.2f deg | %6ld %6ld %6ld pas | bride %s%s", angle[0], angle[1], angle[2],
+            (long)pos[0], (long)pos[1], (long)pos[2], bride, enMouvement() ? " | en mouvement" : "");
+    return true;
+}
+
+/* Commande live du PC : "live" (marche/arrêt) ou "live 100" (marche, toutes les 100 ms) */
+void commandeLive(const char *texte)
+{
+    const char *suite = texte + 4;
+    while (*suite == ' ') {
+        suite++;
+    }
+    if (*suite == '\0') {
+        affichageContinu = !affichageContinu;
+        periodeLiveMs = PERIODE_LIVE_MS;
+    } else {
+        char *fin;
+        const long periode = strtol(suite, &fin, 10);
+        if (fin == suite || *fin != '\0' || periode < 50 || periode > 5000) {
+            journal("live : periode en ms entre 50 et 5000 (ex. live 100), ou live seul");
+            return;
+        }
+        affichageContinu = true;
+        periodeLiveMs = (uint32_t)periode;
+    }
+    if (affichageContinu) {
+        journal("Affichage en continu toutes les %lu ms (live pour arreter)", (unsigned long)periodeLiveMs);
+        prochainAffichageMs = millis();
+    } else {
+        journal("Affichage en continu arrete");
+    }
+}
+
+/* Commande arret du PC : mouvement arrêté, file vidée, moteurs SOUS COUPLE (bras tenus) */
+void arreterDepuisPC()
+{
+    if (!enMouvement() && fileTaille == 0) {
+        journal("arret : aucun mouvement en cours");
+        return;
+    }
+    if (enMouvement() && !bus.arreterMouvement(suivi)) {
+        journal("arret : %s", erreurBus());
+        dernierControleMs = 0;                  // contrôle des variateurs tout de suite
+    }
+    viderFile();
+    finAnnoncee = true;
+    signalerErreur("mouvement arrete depuis le PC");
+    journal("ARRETE depuis le PC : moteurs sous couple, bras tenus");
+    afficherPose();
+}
+
+/* Commande regl du PC : réglages d'asservissement des variateurs côte à côte (LECTURE SEULE,
+   rien n'est écrit). Valeurs brutes, comme au panneau ; <-- DIFFERENT : pas la même valeur
+   partout. Pas pendant un mouvement : 48 lectures Modbus retarderaient son suivi. */
+void afficherReglages()
+{
+    if (enMouvement()) {
+        journal("regl : attendre la fin du mouvement");
+        return;
+    }
+    struct Parametre {
+        uint16_t registre;
+        const char *nom;
+        const char *role;
+    };
+    static const Parametre PARAMETRES[] = {
+        {0x0004, "C00.04", "auto-reglage (0 manuel, 1 standard, 2 positionnement)"},
+        {0x0005, "C00.05", "rigidite (1 a 31, defaut 12)"},
+        {0x0006, "C00.06", "rapport d'inertie (%, 3000 = 30 fois le moteur)"},
+        {0x0100, "C01.00", "gain de position 1 (0,1 rad/s, defaut 400)"},
+        {0x0101, "C01.01", "gain de vitesse 1 (0,1 Hz, defaut 250)"},
+        {0x0102, "C01.02", "integrale de vitesse 1 (0,01 ms, defaut 3184)"},
+        {0x0103, "C01.03", "filtre de couple 1 (Hz, defaut 200)"},
+        {0x0130, "C01.30", "notch adaptatif (0 non, 1 un, 2 deux, 3 remise a 0, 4 mesure seule)"},
+        {0x0132, "C01.32", "frequence de resonance mesuree (Hz)"},
+        {0x0133, "C01.33", "amplitude de la resonance mesuree (0,1 %)"},
+        {0x0140, "C01.40", "notch 1 : frequence (Hz, 8000 = inactif)"},
+        {0x0143, "C01.43", "notch 2 : frequence (Hz, 8000 = inactif)"},
+        {0x0108, "C01.08", "gain de position 2 (0,1 rad/s)"},
+        {0x0109, "C01.09", "gain de vitesse 2 (0,1 Hz)"},
+        {0x0138, "C01.38", "mode de commutation de gains (defaut 0)"},
+        {0x0113, "C01.13", "anticipation de vitesse : source (0 = aucune)"},
+        {0x0114, "C01.14", "anticipation de vitesse (0,1 %)"},
+        {0x0120, "C01.20", "filtre de consigne, moyenne A (0,1 ms, defaut 0)"},
+        {0x0121, "C01.21", "filtre de consigne, moyenne B (0,1 ms, defaut 0)"},
+        {0x0122, "C01.22", "filtre de consigne, passe-bas A (0,1 ms, defaut 0)"},
+        {0x0123, "C01.23", "filtre de consigne, passe-bas B (0,1 ms, defaut 0)"},
+        {0x1100, "C11.00", "mode des segments (4 enchaines, 0 avec attente)"},
+    };
+    char ligne[200];
+    size_t n = snprintf(ligne, sizeof(ligne), "REGL   Param.");
+    for (size_t a = 0; a < NB_AXES; a++) {
+        n += snprintf(ligne + n, sizeof(ligne) - n, "      M%u", ADRESSES[a]);
+    }
+    journal("%s", ligne);
+    for (const Parametre &p : PARAMETRES) {
+        uint16_t valeur[NB_AXES];
+        bool lu[NB_AXES];
+        bool different = false;
+        n = snprintf(ligne, sizeof(ligne), "REGL   %s", p.nom);
+        for (size_t a = 0; a < NB_AXES; a++) {
+            lu[a] = bus.lireParametre(ADRESSES[a], p.registre, valeur[a]);
+            n += lu[a] ? snprintf(ligne + n, sizeof(ligne) - n, "  %6u", valeur[a])
+                       : snprintf(ligne + n, sizeof(ligne) - n, "       ?");
+            if (a > 0 && (lu[a] != lu[0] || (lu[a] && valeur[a] != valeur[0]))) {
+                different = true;
+            }
+        }
+        snprintf(ligne + n, sizeof(ligne) - n, "   %s%s", p.role, different ? "   <-- DIFFERENT" : "");
+        journal("%s", ligne);
+    }
+    journal("REGL   (? = lecture refusee ou pas de reponse ; rien n'a ete modifie)");
+}
+
+/* Commande off du PC, 1re étape : rien n'est coupé, confirmation demandée */
+void demanderOff()
+{
+    offEnAttente = true;
+    offDemandeMs = millis();
+    journal("ATTENTION : off COUPE LE COUPLE des %u moteurs : LES BRAS VONT RETOMBER.", (unsigned)NB_AXES);
+    journal("Tenir les bras (ou les poser au repos), puis tapez oui dans les %lu s. Toute autre ligne annule.",
+            (unsigned long)(CONFIRMATION_OFF_MS / 1000));
+}
+
+/* off confirmé : mouvement arrêté, file vidée, S-OFF de tous les moteurs. Le robot reste hors
+   couple (pas de remise automatique) jusqu'à la commande on. */
+void couperDepuisPC()
+{
+    if (enMouvement() || fileTaille > 0) {
+        if (enMouvement()) {
+            bus.arreterMouvement(suivi);
+        }
+        signalerErreur("mouvement arrete : couple coupe depuis le PC");
+    }
+    viderFile();
+    finAnnoncee = true;
+    coupleCoupe = true;
+    etat = EtatRobot::DEFAUT;
+    snprintf(raison, sizeof(raison), "couple coupe depuis le PC (commande on pour le remettre)");
+    if (bus.couperTous(ADRESSES, NB_AXES)) {
+        journal("COUPLE COUPE : moteurs libres. Tapez on pour les remettre sous couple.");
+    } else {
+        journal("COUPURE INCOMPLETE : %s", erreurBus());
+    }
+}
+
+/* Commande on du PC : remise sous couple sur place (les moteurs tiennent les bras là où ils
+   sont), après off ou pour réessayer tout de suite après un défaut */
+void remettreCouple()
+{
+    coupleCoupe = false;
+    if (etat == EtatRobot::PRET) {
+        journal("on : moteurs deja sous couple");
+        return;
+    }
+    journal("on : remise sous couple, les moteurs tiennent les bras la ou ils sont");
+    derniereRepriseMs = millis();
+    essayerReprise();
+    if (etat != EtatRobot::PRET) {
+        journal("on : impossible pour l'instant : %s", raison);
+    }
+}
+
 void traiterLigne(Source source, char *texte)
 {
     while (*texte == ' ' || *texte == '\t') {
@@ -716,6 +1325,20 @@ void traiterLigne(Source source, char *texte)
             afficherEtat();
         }
         return;
+    }
+
+    /* off en attente de confirmation : oui dans le délai coupe, toute autre ligne du PC annule */
+    if (source == Source::PC && offEnAttente) {
+        offEnAttente = false;
+        if (strcasecmp(texte, "oui") == 0) {
+            if (millis() - offDemandeMs <= CONFIRMATION_OFF_MS) {
+                couperDepuisPC();
+            } else {
+                journal("off : confirmation trop tardive, rien n'est coupe. Retapez off.");
+            }
+            return;
+        }
+        journal("off annule : rien n'est coupe");
     }
 
     if (rx.active && source == rx.source) {
@@ -765,8 +1388,22 @@ void traiterLigne(Source source, char *texte)
     } else if (strncmp(texte, "OPEN ", 5) == 0 || strncmp(texte, "CLOSE ", 6) == 0) {
         journal("%s -> Teensy : %s", nomSource(source), texte);
         commandePince(source, texte);
+    } else if (strcmp(texte, "HOMING") == 0 || (source == Source::PC && strcasecmp(texte, "homing") == 0)) {
+        lancerHoming(source);
     } else if (source == Source::PC && strcmp(texte, "?") == 0) {
         afficherEtat();
+    } else if (source == Source::PC && strcasecmp(texte, "pos") == 0) {
+        afficherPose();
+    } else if (source == Source::PC && strncasecmp(texte, "live", 4) == 0 && (texte[4] == '\0' || texte[4] == ' ')) {
+        commandeLive(texte);
+    } else if (source == Source::PC && strcasecmp(texte, "arret") == 0) {
+        arreterDepuisPC();
+    } else if (source == Source::PC && strcasecmp(texte, "regl") == 0) {
+        afficherReglages();
+    } else if (source == Source::PC && strcasecmp(texte, "off") == 0) {
+        demanderOff();
+    } else if (source == Source::PC && strcasecmp(texte, "on") == 0) {
+        remettreCouple();
     } else {
         journal("%s -> Teensy : \"%s\" (pas une commande : ignoree)", nomSource(source), texte);
     }
@@ -805,6 +1442,7 @@ void afficherBanniere()
 {
     journal("=== Robot delta : Raspberry sur Serial1, %u variateurs sur Serial2 (RS485) ===", (unsigned)NB_AXES);
     journal("Commandes du Raspberry aussi acceptees ici ; Entree ou ? : etat du robot.");
+    journal("PC : homing (bras a 0 0 0) | pos | live (position en continu) | live 100 | arret | regl | off | on");
     afficherEtat();
 }
 
@@ -815,6 +1453,9 @@ void setup()
     raspberry.addMemoryForRead(memoireReception, sizeof(memoireReception));
     bus.begin(DEBIT_VARIATEURS);                // rien n'est écrit dans les variateurs ici
     bus.vitesseLimiteRpm = VITESSE_LIMITE_RPM;
+    bus.toleranceArrivee = TOLERANCE_ARRIVEE_PAS;
+    bus.delaiArriveeMs = DELAI_ARRIVEE_MS;
+    bus.attenteEntreSegments = ATTENTE_ENTRE_SEGMENTS;
     const uint32_t debut = millis();
     while (!Serial && millis() - debut < 1000) {   // le PC est facultatif : 1 s au plus
     }
@@ -826,6 +1467,7 @@ void loop()
 {
     const bool pc = (bool)Serial;
     if (pc && !pcConnecte) {
+        affichageContinu = false;               // moniteur rouvert : pas de défilement surprise
         afficherBanniere();
     }
     pcConnecte = pc;
@@ -862,9 +1504,14 @@ void loop()
         if (etat == EtatRobot::PRET && !enMouvement() && fileTaille > 0) {
             lancerSuivant();
         }
-    } else if (maintenant - derniereRepriseMs >= REPRISE_MS) {
+    } else if (!coupleCoupe && maintenant - derniereRepriseMs >= REPRISE_MS) {   // après off : attendre on
         derniereRepriseMs = maintenant;
         essayerReprise();
+    }
+
+    /* Affichage en continu sur le PC (commande live) ; variateur muet : un essai toutes les 2 s */
+    if (affichageContinu && pc && (int32_t)(millis() - prochainAffichageMs) >= 0) {
+        prochainAffichageMs = millis() + (afficherPose() ? periodeLiveMs : 2000);
     }
 
     /* Raspberry muet en pleine matrice (éteint, câble) : matrice abandonnée */
