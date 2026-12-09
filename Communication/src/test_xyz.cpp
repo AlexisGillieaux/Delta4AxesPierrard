@@ -20,12 +20,15 @@
  *   OFF                  coupe les moteurs (S-OFF)
  * Les moteurs restent sous couple entre les commandes.
  *
- * Changement de mode : les mouvements J et L n'utilisent pas le même mode du variateur
- * (C11.00 = 3 ou 4). Le manuel classe ce paramètre "At stop", sans dire si cela veut dire
- * moteur coupé (S-OFF) ou simplement moteur à l'arrêt. Passer de J à L (ou l'inverse)
- * ESSAIE donc d'abord de changer de mode sous couple, et affiche le résultat. Si un
- * variateur refuse, le couple est coupé un court instant pour reconfigurer (le programme
- * l'affiche) : à éviter avec les bras montés, ils retomberaient.
+ * Un seul mode pour J et L : les segments enchaînés (C11.00 = 4, consignes relatives).
+ * C11.00 à C11.05 ne se changent que moteur coupé ("At stop" dans le manuel) : changer de
+ * mode entre J et L coupait le couple et les bras retombaient. Ils sont donc réglés une
+ * seule fois, à la première commande (les moteurs sont encore coupés depuis le démarrage),
+ * et plus jamais ensuite. Les 16 groupes de segments, eux, se modifient sous couple :
+ *   J : le segment 1 fait tout le trapèze (déplacement, vitesse, rampes), les 15 autres
+ *       sont vides (déplacement 0) ;
+ *   L : les 16 segments de la ligne droite.
+ * Le couple n'est plus coupé qu'au démarrage, par la commande OFF, ou en cas d'erreur.
  *
  * Pour le robot final, la même chose se fera par Serial1 (Raspberry Pi) au lieu de
  * liaisonCommande (USB).
@@ -72,10 +75,7 @@ constexpr size_t NB_MOTEURS = sizeof(ADRESSES);
 static_assert(sizeof(SENS) == NB_MOTEURS, "un SENS par moteur");
 static_assert(NB_SEGMENTS >= 1 && NB_SEGMENTS <= 16, "le variateur a 16 groupes de segments");
 
-enum Mode { AUCUN, MODE_PP, MODE_SEGMENTS };  // configuration actuelle des variateurs
-
 bool sousCouple = false;                      // true : moteurs sous couple, ils tiennent leur position
-Mode modeActuel = AUCUN;
 int32_t pasParTour[NB_MOTEURS] = {};          // C00.02 de chaque variateur
 int32_t zeroPas[NB_MOTEURS] = {};             // position (pas) de l'angle 0°, fixée par Z
 
@@ -289,31 +289,27 @@ uint16_t registreSegment(size_t k)
     return (k == 0) ? 0x1106 : (uint16_t)(0x1100 + 0x10 * k);
 }
 
-/* Écrit les paramètres du mode demandé dans le variateur i, puis relit C11.00 et C11.01 :
-   MODE_PP : un trapèze vers une position absolue (C11.00 = 3, C11.01 = 0) ;
-   MODE_SEGMENTS : NB_SEGMENTS segments relatifs enchaînés (C11.00 = 4, C11.01 = 1).
-   C11.00 à C11.05 sont "At stop" dans le manuel : le variateur refuse peut-être de les
-   changer sous couple (S-ON). Retourne false si une écriture est refusée. */
-bool ecrireMode(size_t i, Mode mode)
+/* Règle le variateur i pour NB_SEGMENTS segments relatifs enchaînés (C11.00 = 4,
+   C11.01 = 1), puis relit C11.00 et C11.01. C11.00 à C11.05 sont "At stop" : moteur coupé
+   seulement. Les 16 segments sont mis à 0 : un groupe jamais écrit vaut 10000 pas
+   (un tour) à 100 tr/min, il ne faut jamais le lancer par erreur.
+   Retourne false si une écriture est refusée. */
+bool ecrireSegments(size_t i)
 {
     const uint8_t adresse = ADRESSES[i];
-    const uint16_t planification = (mode == MODE_PP) ? 3 : 4;
-    const uint16_t relatif = (mode == MODE_PP) ? 0 : 1;
-    if (!(ecrire16(adresse, 0x1100, planification)   // C11.00 : 3 = PP, 4 = segments enchaînés
-          && ecrire16(adresse, 0x1101, relatif))) {  // C11.01 : 0 = consigne ABSOLUE, 1 = RELATIVE
+    if (!(ecrire16(adresse, 0x1100, 4)               // C11.00 = 4 : segments enchaînés
+          && ecrire16(adresse, 0x1101, 1)            // C11.01 = 1 : consignes RELATIVES
+          && ecrire16(adresse, 0x1103, 1)            // C11.03 = 1 : premier segment
+          && ecrire16(adresse, 0x1104, NB_SEGMENTS)  // C11.04 : dernier segment
+          && ecrire16(adresse, 0x1105, 1))) {        // C11.05 = 1 : chaque départ reprend au 1er segment
         return false;
     }
-    if (mode == MODE_SEGMENTS) {
-        if (!(ecrire16(adresse, 0x1103, 1)           // C11.03 = 1 : premier segment
-              && ecrire16(adresse, 0x1104, NB_SEGMENTS)  // C11.04 : dernier segment
-              && ecrire16(adresse, 0x1105, 1))) {    // C11.05 = 1 : chaque départ reprend au 1er segment
+    for (size_t k = 0; k < NB_SEGMENTS; k++) {
+        if (!(ecrire32(adresse, registreSegment(k), 0)                         // déplacement nul
+              && ecrire16(adresse, registreSegment(k) + 2, 1)                  // vitesse (tr/min)
+              && ecrire32(adresse, registreSegment(k) + 4, RAMPE_SEGMENT_MS)   // rampe d'accélération
+              && ecrire32(adresse, registreSegment(k) + 6, RAMPE_SEGMENT_MS))) { // rampe de décélération
             return false;
-        }
-        for (size_t k = 0; k < NB_SEGMENTS; k++) {
-            if (!(ecrire32(adresse, registreSegment(k) + 4, RAMPE_SEGMENT_MS)      // rampe d'accélération
-                  && ecrire32(adresse, registreSegment(k) + 6, RAMPE_SEGMENT_MS))) { // rampe de décélération
-                return false;
-            }
         }
     }
     uint16_t lu1100 = 0;
@@ -323,6 +319,8 @@ bool ecrireMode(size_t i, Mode mode)
     }
     if (lu1100 != planification || lu1101 != relatif) {
         liaisonCommande.printf("   Variateur %u : écriture acceptée mais relu C11.00 = %u, C11.01 = %u\n",
+    if (lu1100 != 4 || lu1101 != 1) {
+        Serial.printf("   Variateur %u : écriture acceptée mais relu C11.00 = %u, C11.01 = %u\n",
                       adresse, lu1100, lu1101);
         return false;
     }
@@ -330,8 +328,8 @@ bool ecrireMode(size_t i, Mode mode)
 }
 
 /* Vérifie les réglages faits au panneau (le variateur refuse qu'on modifie C0A.05 par
-   Modbus), coupe le moteur, puis le configure pour le mode demandé (voir ecrireMode). */
-bool configurer(size_t i, Mode mode)
+   Modbus), coupe le moteur, puis le règle pour les segments (voir ecrireSegments). */
+bool configurer(size_t i)
 {
     const uint8_t adresse = ADRESSES[i];
     uint16_t stockage = 1;
@@ -356,14 +354,15 @@ bool configurer(size_t i, Mode mode)
           && lirePasParTour(i))) {
         return false;
     }
-    return ecrireMode(i, mode);
+    return ecrireSegments(i);
 }
 
-/* Moteurs sous couple, en marche et configurés pour le mode demandé. Si les variateurs
-   sont dans l'autre mode, le programme essaie d'abord de changer de mode SOUS COUPLE ;
-   si un variateur refuse, ils sont reconfigurés moteur coupé : le couple est coupé un
-   instant. En cas d'échec après une mise sous couple, tous les moteurs sont coupés. */
-bool assurerMode(Mode mode)
+/* Moteurs sous couple, en marche et réglés pour les segments.
+   Sous couple : rien n'est reconfiguré (le couple n'est jamais coupé entre deux
+   mouvements), on vérifie seulement que les servos sont en marche.
+   Moteurs coupés (démarrage, commande OFF, erreur) : réglage complet, puis mise sous
+   couple. En cas d'échec après une mise sous couple, tous les moteurs sont coupés. */
+bool assurerMarche()
 {
     uint16_t etat[NB_MOTEURS] = {};
     if (sousCouple && modeActuel != AUCUN && modeActuel != mode) {
@@ -382,6 +381,7 @@ bool assurerMode(Mode mode)
         }
     }
     if (sousCouple && modeActuel == mode) {
+    if (sousCouple) {
         if (tousEnMarche(etat)) {
             return true;
         }
@@ -393,14 +393,13 @@ bool assurerMode(Mode mode)
                   mode == MODE_PP ? "un mouvement articulaire" : "une ligne droite",
                   sousCouple ? " : COUPLE COUPÉ UN INSTANT" : "");
     modeActuel = AUCUN;                       // tant que la configuration n'est pas finie
+    Serial.println("   Réglage des variateurs (segments), puis mise sous couple");
     for (size_t i = 0; i < NB_MOTEURS; i++) {
-        if (!configurer(i, mode)) {
+        if (!configurer(i)) {
             couper();
             return false;
         }
     }
-    sousCouple = false;                       // configurer() a coupé chaque moteur
-    modeActuel = mode;
     bool ok = true;
     for (size_t i = 0; i < NB_MOTEURS && ok; i++) {
         ok = ecrire16(ADRESSES[i], 0x0411, 1);  // C04.11 = 1 : DI5 non câblée devient active
@@ -469,7 +468,7 @@ double vitesseCroisiere(double d, double T, double a)
     return (a * T - sqrt(discriminant)) / 2.0;
 }
 
-/* Durée (ms) d'un mouvement de d pas (d > 0) fait par le variateur en mode PP, à la
+/* Durée (ms) d'un mouvement de d pas (d > 0) fait par le variateur en un segment, à la
    vitesse v (tr/min) avec des rampes C11.0A = C11.0C = rampe (ms) */
 double dureeProfil(int32_t d, uint16_t v, uint32_t rampe, int32_t pas)
 {
@@ -623,7 +622,9 @@ bool commandeZ(const double angle[NB_MOTEURS])
     return true;
 }
 
-/* J T a θ1 θ2 : trapèzes synchronisés de durée T (s), accélération a (°/s²) */
+/* J T a θ1 θ2 : trapèzes synchronisés de durée T (s), accélération a (°/s²).
+   Chaque trapèze est fait par le variateur dans le segment 1 ; les segments 2 à 16 sont
+   vides. Pas de changement de mode : le couple n'est pas coupé après une ligne droite. */
 bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
 {
     if (!(T > 0.0 && a > 0.0)) {
@@ -635,7 +636,7 @@ bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
             return false;
         }
     }
-    if (!assurerMode(MODE_PP)) {
+    if (!assurerMarche()) {
         return false;
     }
     int32_t depart[NB_MOTEURS];
@@ -666,13 +667,24 @@ bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
                       (unsigned long)rampe[i]);
     }
     for (size_t i = 0; i < NB_MOTEURS; i++) {
-        if (bouge[i] && !(ecrire32(ADRESSES[i], 0x1106, cible[i])       // C11.06 : position visée
-                          && ecrire16(ADRESSES[i], 0x1108, vitesse[i])  // C11.08 : vitesse (tr/min)
-                          && ecrire32(ADRESSES[i], 0x110A, rampe[i])    // C11.0A : rampe d'accélération
-                          && ecrire32(ADRESSES[i], 0x110C, rampe[i]))) { // C11.0C : rampe de décélération
+        if (!bouge[i]) {
+            continue;                                // pas lancé : ses segments ne servent pas
+        }
+        if (!(ecrire32(ADRESSES[i], 0x1106, cible[i] - depart[i])   // C11.06 : déplacement (relatif)
+              && ecrire16(ADRESSES[i], 0x1108, vitesse[i])          // C11.08 : vitesse (tr/min)
+              && ecrire32(ADRESSES[i], 0x110A, rampe[i])            // C11.0A : rampe d'accélération
+              && ecrire32(ADRESSES[i], 0x110C, rampe[i]))) {        // C11.0C : rampe de décélération
             return false;
         }
+        for (size_t k = 1; k < NB_SEGMENTS; k++) {   // segments 2 à 16 vides (une ligne droite
+            if (!(ecrire32(ADRESSES[i], registreSegment(k), 0)      // les a peut-être remplis)
+                  && ecrire16(ADRESSES[i], registreSegment(k) + 2, 1))) {
+                return false;
+            }
+        }
     }
+    /* DI6 reste active pendant tout le mouvement : en mode segments, le variateur abandonne
+       le déplacement en cours si elle retombe */
     const uint32_t t0 = micros();
     uint32_t depart_us[NB_MOTEURS];
     bool ok = true;
@@ -682,17 +694,20 @@ bool commandeJ(double T, double a, const double angle[NB_MOTEURS])
             ok = ecrire16(ADRESSES[i], 0x0415, 1);   // C04.15 = 1 : DI6 devient active -> départ
         }
     }
-    delay(10);
+    double arrivee[NB_MOTEURS] = {};
+    bool arrives = false;
+    if (ok) {
+        const double sansAttente[NB_MOTEURS] = {};   // un trapèze ne repasse jamais par sa cible
+        arrives = attendreArrivees(cible, depart_us, sansAttente, t0, (uint32_t)(T * 1000.0) + 3000,
+                                   arrivee);
+    }
+    delay(300);                                      // les derniers pas, DI6 toujours active
     for (uint8_t adresse : ADRESSES) {
-        ecrire16(adresse, 0x0415, 0);                // DI6 au repos (le mode PP part sur le front)
+        ecrire16(adresse, 0x0415, 0);                // DI6 au repos, prête pour le départ suivant
     }
     if (!ok) {
         return false;
     }
-    double arrivee[NB_MOTEURS];
-    const double sansAttente[NB_MOTEURS] = {};       // un trapèze ne repasse jamais par sa cible
-    const bool arrives = attendreArrivees(cible, depart_us, sansAttente, t0,
-                                          (uint32_t)(T * 1000.0) + 3000, arrivee);
     afficherArrivees(cible, arrivee, T * 1000.0);
     return arrives;
 }
@@ -713,7 +728,7 @@ bool commandeL(double dt, const double angle[NB_SEGMENTS][NB_MOTEURS])
             }
         }
     }
-    if (!assurerMode(MODE_SEGMENTS)) {
+    if (!assurerMarche()) {
         return false;
     }
     int32_t depart[NB_MOTEURS];
@@ -745,6 +760,10 @@ bool commandeL(double dt, const double angle[NB_SEGMENTS][NB_MOTEURS])
                       (unsigned)NB_SEGMENTS, ecart);
     }
     for (size_t i = 0; i < NB_MOTEURS; i++) {
+        if (!(ecrire32(ADRESSES[i], 0x110A, RAMPE_SEGMENT_MS)       // rampes du segment 1 : un
+              && ecrire32(ADRESSES[i], 0x110C, RAMPE_SEGMENT_MS))) { // mouvement J les a changées
+            return false;
+        }
         for (size_t k = 0; k < NB_SEGMENTS; k++) {
             if (!(ecrire32(ADRESSES[i], registreSegment(k), dep[i][k])          // déplacement (pas)
                   && ecrire16(ADRESSES[i], registreSegment(k) + 2, vit[i][k]))) { // vitesse (tr/min)

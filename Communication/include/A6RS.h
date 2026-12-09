@@ -12,6 +12,56 @@ enum class ModePlanif : uint8_t {
     SEGMENTS,   // C11.00 = 4, C11.01 = 1 : segments relatifs enchaînés sans arrêt (DI6 maintenue)
 };
 
+/* Robot : type de mouvement envoyé par le Raspberry Pi (ligne TYPE de fonctionrasp.py) */
+enum class TypeMouvement : uint8_t {
+    JOINT,      // articulaire : un trapèze par moteur (segment 1), arrivée commune
+    LINEAIRE,   // linéaire : la trajectoire rééchantillonnée en 16 segments
+};
+
+/* Robot : état d'un mouvement lancé (lancerArticulaire, lancerLineaire, lancerTrajectoire) */
+enum class EtatMouvement : uint8_t {
+    AUCUN,      // rien de lancé
+    EN_COURS,   // les moteurs bougent
+    FINITION,   // tous arrivés : DI6 encore active finitionMs (derniers pas)
+    TERMINE,    // fini, DI6 relâchée, moteurs sous couple à leur cible
+    ARRETE,     // arrêté par arreterMouvement() : moteurs sous couple, là où ils se sont arrêtés
+    ERREUR,     // voir derniereErreur() : DI6 relâchée, moteurs toujours sous couple
+};
+
+/* Robot : suivi d'un mouvement, rempli au lancement et mis à jour par suivreMouvement() */
+struct A6RSSuivi {
+    EtatMouvement etat = EtatMouvement::AUCUN;
+    size_t n = 0;
+    uint8_t adresses[A6RS_MAX_VARIATEURS] = {};
+    int32_t cibles[A6RS_MAX_VARIATEURS] = {};      // positions finales (impulsions)
+    uint32_t debutUs = 0;                          // micros() juste avant le premier départ
+    uint32_t departUs[A6RS_MAX_VARIATEURS] = {};   // micros() du départ de chaque moteur
+    double pasAvantMs[A6RS_MAX_VARIATEURS] = {};   // pas compté arrivé avant (ms depuis son départ)
+    double arriveeMs[A6RS_MAX_VARIATEURS] = {};    // durée mesurée, -1 tant que pas arrivé
+    double dureePrevueMs = 0.0;
+    uint32_t limiteMs = 0;                         // au-delà : ERREUR (moteur pas arrivé)
+    uint32_t finUs = 0;                            // micros() de l'arrivée du dernier moteur
+};
+
+/* Robot : mouvement prêt à lancer, calculé depuis une trajectoire par
+   A6RSPlanif::preparerMouvement(). Quelques centaines d'octets au lieu de la trajectoire
+   entière : on peut en garder plusieurs en file d'attente. */
+struct A6RSMouvement {
+    TypeMouvement type = TypeMouvement::JOINT;
+    size_t n = 0;                                            // nombre de moteurs
+    int32_t depart[A6RS_MAX_VARIATEURS] = {};                // point 0 de la trajectoire (impulsions)
+    int32_t cibles[A6RS_MAX_VARIATEURS] = {};                // dernier point
+    double dureeMs = 0.0;
+    double vitessesRpm[A6RS_MAX_VARIATEURS] = {};            // JOINT : vitesse souhaitée de chaque moteur
+    int32_t fins[A6RS_MAX_VARIATEURS][A6RS_MAX_SEGMENTS] = {};   // LINEAIRE : fins des 16 segments
+    uint32_t dureeSegmentMs = 0;                             // LINEAIRE : durée d'un segment
+    double ecartMaxMs = 0.0;   // LINEAIRE : écart de temps max dû aux tr/min entiers (le chemin
+                               // s'écarte de la droite) ; -1 : un segment dépasserait la vitesse limite
+    double erreurMaxDeg = 0.0; // LINEAIRE : plus grand écart (degrés moteur), à un même instant,
+                               // entre la position réelle d'un moteur (vitesses entières) et la
+                               // trajectoire voulue : c'est lui qui déforme la ligne
+};
+
 class A6RS {
 public:
     A6RS(HardwareSerial &port, uint8_t brocheDirection);
@@ -57,7 +107,8 @@ public:
     bool configurer(uint8_t adresse, ModePlanif mode, uint8_t nbSegments = A6RS_MAX_SEGMENTS,
                     uint32_t rampeSegmentMs = 20);
     // Même changement de mode SANS couper le couple (bras tenus). Le manuel classe C11.00
-    // "At stop" : le variateur le refusera peut-être (false), il faut alors configurer().
+    // "At stop" : le variateur le refuse sous couple (constaté sur le robot), il faut alors
+    // configurer(). Sur le robot, utiliser plutôt preparerRobot() : un seul mode, plus de changement.
     bool changerModeSousCouple(uint8_t adresse, ModePlanif mode, uint8_t nbSegments = A6RS_MAX_SEGMENTS,
                                uint32_t rampeSegmentMs = 20);
     // Mode PP : position visée (absolue), vitesse (tr/min) et rampes (ms), sans départ
@@ -78,6 +129,9 @@ public:
     bool activerTous(const uint8_t adresses[], size_t n);   // S-ON de tous ; coupe tout en cas d'échec
     bool couperTous(const uint8_t adresses[], size_t n);    // S-OFF de tous, même si l'un échoue
 
+    // ATTENTION, robot : mouvementPP et mouvementArticulaire utilisent le mode PP. Avec des
+    // lignes droites (mode segments) entre deux, il faudrait changer de mode, donc couper le
+    // couple. Sur le robot, utiliser lancerArticulaire() (plus bas), en mode segments.
     // Mouvement PP synchronisé (phase 1) : chaque moteur va de departs[i] à cibles[i]
     // (absolues) en dureeMs, à une vitesse proche de vitessesSouhaitees[i] (tr/min, non
     // entière) : la vitesse est arrondie et la rampe ajustée pour que tous arrivent
@@ -112,6 +166,69 @@ public:
                           const uint32_t departUs[], const double pasAvantMs[], uint32_t limiteMs,
                           double arriveeMs[]);
 
+    /* -------------------------------------------------------------------------------
+       ROBOT (main.cpp) : mouvements articulaires ET linéaires SANS COUPER LE COUPLE ENTRE EUX
+       C11.00 à C11.05 ne se changent que moteur coupé ("At stop") : passer du mode PP
+       (articulaire) au mode segments (linéaire) faisait retomber les bras. Ici, tout se fait
+       en mode segments, réglé une seule fois par preparerRobot() ; chaque mouvement ne
+       réécrit que les 16 groupes de segments, ce que le variateur accepte sous couple :
+         - articulaire : le segment 1 fait tout le trapèze, les segments 2 à 16 sont vides ;
+         - linéaire : 16 segments de même durée.
+       Les fonctions lancerXxx() rendent la main dès le départ : appeler suivreMouvement()
+       souvent (dans loop()), ou attendreFin() pour attendre.
+
+       COUPLE DE MAINTIEN : aucune de ces fonctions ne coupe le couple (S-OFF). Un arrêt
+       (arreterMouvement, erreur, moteur en retard) relâche seulement DI6 : le variateur
+       abandonne le déplacement et le moteur TIENT sa position. Seule exception :
+       preparerRobot(..., true), pour un variateur sous couple mais mal réglé.
+       Ne pas utiliser sur le robot les fonctions plus haut qui coupent le couple :
+       configurer(), couperTous(), deplacerAbsolu() et modeCouple() (S-OFF voulu),
+       activer() et activerTous() (S-OFF en cas d'échec ; activerTous coupe TOUS les moteurs).
+       Un variateur en défaut coupe lui-même son moteur : seul un frein le retient alors.
+       ------------------------------------------------------------------------------- */
+    uint32_t finitionMs = 300;      // DI6 gardée active après l'arrivée (derniers pas)
+    int32_t ecartDepartMax = 50;    // trajectoire refusée si son point 0 est à plus de 50 impulsions
+                                    // (1,8°) de la position réelle (sécurité : pas de saut)
+
+    // Règle chaque variateur pour les segments (C11.00 = 4, relatif, 16 groupes mis à 0,
+    // rampes rampeSegmentMs), puis met tous les moteurs sous couple. Un variateur coupé
+    // (rallumé) est réglé ; un variateur déjà réglé et sous couple n'est pas touché
+    // (Teensy redémarré : aucun bras ne retombe). Un variateur SOUS COUPLE mais mal réglé
+    // (laissé en mode PP par un autre programme) est refusé (false), car le régler couperait
+    // son couple : autoriserCoupure = true le permet, bras tenu. Si un variateur ne passe pas
+    // en marche (défaut), les autres restent sous couple.
+    bool preparerRobot(const uint8_t adresses[], size_t n, uint32_t rampeSegmentMs = 20,
+                       bool autoriserCoupure = false);
+    // Articulaire : chaque moteur va de sa position actuelle à cibles[i] (absolue, impulsions)
+    // en dureeMs, à une vitesse proche de vitessesSouhaiteesRpm[i] (la rampe est ajustée pour
+    // que tous arrivent ensemble). Le variateur fait le trapèze dans le segment 1.
+    bool lancerArticulaire(const uint8_t adresses[], size_t n, const int32_t cibles[], double dureeMs,
+                           const double vitessesSouhaiteesRpm[], A6RSSuivi &suivi);
+    // Linéaire : fins[i][k] = position absolue du moteur i à la fin du segment k, 16 segments
+    // de dureeSegmentMs.
+    bool lancerLineaire(const uint8_t adresses[], size_t n, const int32_t fins[][A6RS_MAX_SEGMENTS],
+                        uint32_t dureeSegmentMs, A6RSSuivi &suivi);
+    // Trajectoire du Raspberry Pi (matrice de mouvementJoint / mouvementLineaire) :
+    // positions[p * n + i] = position absolue (impulsions) du moteur i au point p, nbPoints
+    // points espacés de pasMs, le point 0 étant le départ. JOINT : lancerArticulaire vers le
+    // dernier point, vitesse = celle de la trajectoire. LINEAIRE : lancerLineaire avec la
+    // trajectoire rééchantillonnée en 16 segments.
+    bool lancerTrajectoire(const uint8_t adresses[], size_t n, TypeMouvement type, const int32_t positions[],
+                           size_t nbPoints, double pasMs, A6RSSuivi &suivi);
+    // Lance un mouvement préparé par A6RSPlanif::preparerMouvement() (lancerTrajectoire en
+    // deux temps : préparer à la réception, lancer plus tard, par exemple depuis une file
+    // d'attente). Refusé si les moteurs ne sont pas à moins de ecartDepartMax de son départ.
+    bool lancerMouvement(const uint8_t adresses[], size_t n, const A6RSMouvement &mouvement, A6RSSuivi &suivi);
+    // À appeler souvent pendant un mouvement : lit les positions des moteurs pas encore
+    // arrivés, puis relâche DI6 finitionMs après la dernière arrivée. Retourne l'état :
+    // EN_COURS ou FINITION tant que ce n'est pas fini, puis TERMINE ou ERREUR.
+    EtatMouvement suivreMouvement(A6RSSuivi &suivi);
+    // Bloque jusqu'à la fin du mouvement : true si TERMINE
+    bool attendreFin(A6RSSuivi &suivi);
+    // Arrête le mouvement : DI6 relâchée, le variateur abandonne le reste du déplacement.
+    // Les moteurs RESTENT SOUS COUPLE là où ils s'arrêtent (rien ne retombe).
+    bool arreterMouvement(A6RSSuivi &suivi);
+
 private:
     HardwareSerial &port;
     uint8_t brocheDirection;
@@ -134,6 +251,12 @@ private:
     bool ordreMots(uint8_t adresse, bool &motBasPremier);
     bool lire32(uint8_t adresse, uint16_t registre, uint32_t &valeur, bool motBasPremier);
     bool ecrireModePlanif(uint8_t adresse, ModePlanif mode, uint8_t nbSegments, uint32_t rampeSegmentMs);
+
+    // Robot
+    uint32_t rampeRobotMs = 20;         // rampes des segments, fixées par preparerRobot()
+    bool reglageRobot(uint8_t adresse, bool &correct);
+    bool verifierRobot(uint8_t adresse);
+    bool relacherDI6(A6RSSuivi &suivi);
 };
 
 /* Calculs de profils, sans Modbus (repris des tests de phase 1 à 4). d : distance en
@@ -161,6 +284,30 @@ double profilTrapeze(double t, double d, double T, double a);
 // C00.07 = 3 (absolu mono-tour) : true si a et b sont dans le même tour du codeur. Un
 // mouvement qui passe par le 0 du codeur est refusé (comportement du variateur inconnu).
 bool memeTour(int32_t a, int32_t b, int32_t impulsionsParTour);
+
+// Robot : angle du bras (degrés, convention de DeltaCoord : θ = 0 bras horizontal, θ > 0
+// vers le bas) <-> position du variateur (impulsions). zeroImpulsions : position à θ = 0
+// (5000 si le variateur a été réglé ainsi, voir C10.0B) ; sens : +1 ou -1.
+int32_t impulsionsDepuisAngle(double angleDeg, int32_t zeroImpulsions, int8_t sens, int32_t impulsionsParTour);
+double angleDepuisImpulsions(int32_t impulsions, int32_t zeroImpulsions, int8_t sens, int32_t impulsionsParTour);
+// Moteur i d'une trajectoire positions[p * n + i] (nbPoints points également espacés) :
+// ses positions aux instants (k + 1) / 16 de la durée totale, interpolées (fins[15] = dernier point)
+void finsDeSegments(const int32_t positions[], size_t nbPoints, size_t n, size_t i,
+                    int32_t fins[A6RS_MAX_SEGMENTS]);
+// Moteur i : plus grande vitesse moyenne (tr/min) sur une fenêtre de nbPoints / 8 points
+// (la fenêtre atténue les arrondis des angles reçus au degré près)
+double vitesseMaxRpm(const int32_t positions[], size_t nbPoints, size_t n, size_t i, double pasMs,
+                     int32_t impulsionsParTour);
+// Segments passant par points[0..nbSegments] : plus grand écart de position (impulsions), à un
+// même instant, entre le mouvement réel (fins réelles finsMs, données par segments()) et le
+// mouvement voulu (un segment toutes les dureeSegmentMs)
+double erreurSegments(const int32_t points[], uint8_t nbSegments, uint32_t dureeSegmentMs, const double finsMs[]);
+// Robot : calcule le mouvement à lancer pour une trajectoire positions[p * n + i] (voir
+// lancerTrajectoire), sans Modbus. false si la trajectoire est invalide (moins de 2 points,
+// pas <= 0, ligne de moins de 16 ms). En LINEAIRE, mouvement.ecartMaxMs dit à quel point les
+// tr/min entiers déforment la ligne (-1 : vitesse limite dépassée).
+bool preparerMouvement(TypeMouvement type, const int32_t positions[], size_t nbPoints, size_t n, double pasMs,
+                       const int32_t impulsionsParTour[], uint16_t vitesseLimiteRpm, A6RSMouvement &mouvement);
 }
 
 /* =====================================================================================
@@ -170,25 +317,38 @@ bool memeTour(int32_t a, int32_t b, int32_t impulsionsParTour);
    robot, ce sera le Raspberry Pi sur Serial1 (RX1 = broche 0, TX1 = broche 1). Ce
    découpage du texte dépend du protocole avec le Raspberry Pi, pas des variateurs : sa
    place est dans src/main.cpp, dont menu() lit déjà Serial1. Seules les actions sur les
-   moteurs sont ici. Exemple pour la commande J (à mettre dans menu(), non testé) :
+   moteurs sont ici.
 
-     // const uint8_t BRAS[] = {1, 2, 3};          // adresses des variateurs des bras
-     // const int32_t ZERO[] = {5000, 5000, 5000}; // impulsions bras horizontal (à mesurer)
-     // const int8_t SENS[] = {1, 1, 1};           // +1 si θ augmente avec le moteur
-     // double v[5];                                // T, a, θ1, θ2, θ3 lus dans la ligne
-     // int32_t cibles[3], departs[3];
-     // uint32_t departUs[3];
-     // double arrivee[3];
-     // for (size_t i = 0; i < 3; i++) {
-     //     cibles[i] = ZERO[i] + SENS[i] * (int32_t)lround(v[2 + i] * 10000 / 360.0);
-     // }
-     // bool ok = busMoteurs.mouvementArticulaire(BRAS, 3, cibles, v[0], v[1], departUs, departs)
-     //           && busMoteurs.attendreArrivees(BRAS, 3, cibles, departUs, nullptr,
-     //                                          (uint32_t)(v[0] * 1000) + 3000, arrivee);
-     // Serial1.println(ok ? "OK" : busMoteurs.derniereErreur());
+   Exemple pour main.cpp avec le protocole de Communication/fonctionrasp.py (non testé sur
+   le robot) :
 
-   Pour L : lancerSegments(), attendreArrivees() avec debutDernierMs, puis
-   terminerSegments(). Côté Raspberry Pi, si main.cpp accepte les mêmes commandes que
-   test_xyz.cpp, Communication/test_xyz.py resservira en remplaçant PORT = None par
+     // Seuls les 3 bras sont des variateurs A6-RS. L'axe 4 (rotation du plateau) et la pince
+     // sont des servos Dynamixel XC330 (autre bus, autre protocole) : pas dans cette bibliothèque.
+     // const uint8_t MOTEURS[] = {1, 2, 3};                // adresses des variateurs (C0A.00)
+     // const int32_t ZERO[] = {5000, 5000, 5000};          // impulsions à θ = 0 (bras horizontal)
+     // const int8_t SENS[] = {1, 1, 1};                    // +1 si θ augmente avec la position
+     // DMAMEM int32_t positions[9999 * 3];                 // matrice reçue, en impulsions
+     // A6RSSuivi suivi;
+     //
+     // setup() :  busMoteurs.begin(); busMoteurs.preparerRobot(MOTEURS, 3);
+     //
+     // Pour chaque ligne "θ1 θ2 θ3 θ4 duree_ms" (point p, angles en centièmes de degré) entre
+     // START_MATRIX et END_MATRIX :
+     //     for (size_t i = 0; i < 3; i++)
+     //         positions[p * 3 + i] = A6RSPlanif::impulsionsDepuisAngle(angle[i] / 100.0, ZERO[i], SENS[i], 10000);
+     //
+     // À END_MATRIX (type : TYPE JOINT ou TYPE LINEAIRE reçu avant START_MATRIX) :
+     //     bool ok = busMoteurs.lancerTrajectoire(MOTEURS, 3, type, positions, nbPoints, duree_ms, suivi);
+     //     Serial1.println(ok ? "MATRIX_DONE" : "ERROR");  // TOUT DE SUITE : le Python n'attend que 2 s
+     //
+     // loop() :  lire Serial1, puis
+     //     if (busMoteurs.suivreMouvement(suivi) == EtatMouvement::ERREUR) { ... derniereErreur() ... }
+     //
+     // ATTENTION : dans fonctionrasp.py, STOP veut dire "fin de la communication", envoyé
+     // juste après MATRIX_DONE, pendant que le robot bouge. Répondre STOPPED SANS appeler
+     // arreterMouvement(), sinon chaque mouvement serait abandonné aussitôt lancé.
+
+   Côté Raspberry Pi, si main.cpp accepte les mêmes commandes que test_xyz.cpp,
+   Communication/test_xyz.py resservira en remplaçant PORT = None par
    PORT = "/dev/serial0" (comme controle_moteur_rasp.py).
    ===================================================================================== */

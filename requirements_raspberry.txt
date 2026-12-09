@@ -1,0 +1,9 @@
+# Paquets nécessaires sur le Raspberry Pi pour Communication/fonctionrasp.py :
+#   pyserial                   : liaison UART avec le Teensy (/dev/serial0)
+#   numpy, matplotlib, scipy   : trajectoires (Coords/trajectoires4Axes.py, M2/delta_transform.py,
+#                                M2/rigid_transform.py)
+# Installation : pip install -r requirements_raspberry.txt   (dans un environnement virtuel)
+pyserial
+numpy
+matplotlib
+scipy
