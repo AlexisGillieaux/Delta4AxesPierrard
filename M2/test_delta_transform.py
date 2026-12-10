@@ -332,6 +332,52 @@ def test_calibration_repere_utilisateur():
     print(f"calibration repère utilisateur : exacte ; avec bruit de 0.1 mm, erreur d'orientation = {erreur_deg:.3f} °")
 
 
+def test_calibration_repere_utilisateur_2_points():
+    """calibrate_user_frame_2points : origine, X vers le 2e point, Z vers le haut, Y = Z ∧ X ; puis conversions."""
+    origine = np.array([40.0, -60.0, -380.0])
+    for rz in (0.0, 37.0, 90.0, 143.0, 180.0, -120.0):
+        rot = _rot_z(rz)[0]
+        frame = dt.calibrate_user_frame_2points(origine, origine + 150 * rot[:, 0])
+        mat = _mat(frame)
+        assert np.allclose(mat[:3, 3], origine, atol=1e-12), "le 1er point doit être l'origine"
+        assert np.allclose(mat[:3, 2], [0, 0, 1], atol=1e-12), "Z doit être vertical vers le haut"
+        assert np.allclose(mat[:3, 0], rot[:, 0], atol=1e-12), "X doit aller de l'origine vers le 2e point"
+        assert np.allclose(mat[:3, 1], np.cross(mat[:3, 2], mat[:3, 0]), atol=1e-12), "Y doit valoir Z ∧ X"
+
+        # Les mêmes axes que la méthode 3 points, et l'aller-retour entre les deux repères
+        trois = dt.calibrate_user_frame([origine, origine + 150 * rot[:, 0], origine + 50 * rot[:, 1]])
+        assert np.allclose(mat, _mat(trois), atol=1e-12)
+        assert np.allclose(dt.poses4_base_to_user(origine + 150 * rot[:, 0], frame), [150, 0, 0], atol=1e-9)
+        poses = np.array([[0, 0, 0, 0], [10, 0, 0, 5], [0, 10, 0, -5], [12, -7, 30, 270]], dtype=float)
+        dans_base = dt.poses4_user_to_base(poses, frame)
+        assert np.allclose(dans_base[1, :3], origine + 10 * rot[:, 0]) and np.allclose(dans_base[2, :3], origine + 10 * rot[:, 1])
+        assert np.allclose(dans_base[:, 3], poses[:, 3]), "rz ne dépend pas du repère"
+        assert np.allclose(dt.poses4_base_to_user(dans_base, frame), poses, atol=1e-9)
+
+        # Mêmes angles moteurs : pose convertie dans la base, ou pose + user_frame
+        cible = [25, -15, 10, 30]
+        assert np.allclose(dt.delta_inverse_from_poses4(cible, None, frame),
+                           dt.delta_inverse_from_poses4(dt.poses4_user_to_base(cible, frame)), atol=1e-9)
+
+    # La hauteur du 2e point ne change rien ; sans repère, rien ne change
+    assert np.allclose(_mat(dt.calibrate_user_frame_2points([0, 0, -400], [100, 0, -385])),
+                       _mat(dt.user_frame_from_pose([0, 0, -400, 0])))
+    assert np.allclose(dt.poses4_user_to_base([1, 2, 3, 4], None), [1, 2, 3, 4])
+
+    refus = 0
+    for a, b in (([0, 0, -400], [0, 0, -400]), ([0, 0, -400], [0, 0, -300]),
+                 ([0, 0], [100, 0]), ([0, 0, np.nan], [100, 0, -400])):
+        try:
+            dt.calibrate_user_frame_2points(a, b)
+        except ValueError:
+            refus += 1
+    assert refus == 4, "points confondus, l'un au-dessus de l'autre ou invalides : à refuser"
+    # La distance ne compte pas : un point à 1 mm donne le même repère qu'à 100 mm
+    assert np.allclose(_mat(dt.calibrate_user_frame_2points([5, 5, -400], [5, 6, -400])),
+                       _mat(dt.calibrate_user_frame_2points([5, 5, -400], [5, 105, -400])))
+    print("calibration à 2 points : axes exacts pour 6 orientations, conversions aller-retour, 4 cas refusés")
+
+
 def test_calibration_outil():
     """calibrate_tool_frame retrouve le décalage (x, y) de l'outil avec des rz variés ; refuse un rz unique."""
     rng = np.random.default_rng(2)
@@ -613,6 +659,7 @@ TESTS = [
     test_trajectoires_avec_reperes,
     test_trajectoire_inatteignable_avec_reperes,
     test_calibration_repere_utilisateur,
+    test_calibration_repere_utilisateur_2_points,
     test_calibration_outil,
     test_formes_et_entrees_invalides,
     test_entrees_limites_trajectoires,
