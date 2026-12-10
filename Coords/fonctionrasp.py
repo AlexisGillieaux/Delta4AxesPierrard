@@ -3,6 +3,7 @@ import trajectoires4Axes
 from trajectoires4Axes import *
 from collections.abc import Iterable
 import math
+import time
 from numbers import Integral, Real
 
 __all__ = [
@@ -11,6 +12,7 @@ __all__ = [
     "envoie_matrice",
     "fin_communication",
     "homing",
+    "attendre_fin_mouvement",
     "start",
     "stop",
     "set_homing",
@@ -28,6 +30,17 @@ __all__ = [
     "ouvrirpince",
     "fermerpince",
 ]
+
+_MARGE_ARRIVEE_TEENSY_S = 6.0
+_DUREE_MAX_HOMING_S = 9.0
+_fin_mouvement_prevue = 0.0
+
+
+def _enregistrer_duree_mouvement(duree_s: float) -> None:
+    global _fin_mouvement_prevue
+
+    debut = max(time.monotonic(), _fin_mouvement_prevue)
+    _fin_mouvement_prevue = debut + duree_s + _MARGE_ARRIVEE_TEENSY_S
 
 
 def protocole_raspberry_teensy(
@@ -249,8 +262,31 @@ def homing(
     resultat = _envoyer_commande_teensy(
         "HOMING", "MATRIX_DONE", port, baudrate, timeout_s
     )
+    _enregistrer_duree_mouvement(_DUREE_MAX_HOMING_S)
     print("Homing lancé par le Teensy.")
     return resultat
+
+
+def attendre_fin_mouvement(
+    timeout_s: float = 120,
+) -> bool:
+    """Attend la durée prévue des mouvements lancés par ce module."""
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
+
+    global _fin_mouvement_prevue
+    attente_s = _fin_mouvement_prevue - time.monotonic()
+    if attente_s > timeout_s:
+        raise TimeoutError("Le mouvement dépasse le délai d'attente autorisé.")
+    if attente_s > 0:
+        time.sleep(attente_s)
+    _fin_mouvement_prevue = 0.0
+    return True
 
 
 def set_homing(
@@ -409,13 +445,16 @@ def mouvementJoint(
         [round(float(angle*100)) for angle in point] + [pas_ms]
         for point in trajectoire
     ]
+    duree_transmise_s = pas_ms * (len(trajectoire) - 1) / 1000
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="JOINT")
     fin_communication(port, baudrate, timeout_s)
+    _enregistrer_duree_mouvement(duree_transmise_s)
     return True
 
 
 def mouvement_point_joint(point: Iterable[float]) -> bool:
     """Lit la position courante puis effectue un déplacement articulaire vers le point."""
+    attendre_fin_mouvement()
     a = getposition()
     b = list(a)
     return mouvementJoint(
@@ -473,8 +512,10 @@ def mouvementLineaire(
         [round(float(angle*100)) for angle in point] + [pas_ms]
         for point in trajectoire
     ]
+    duree_transmise_s = pas_ms * (len(trajectoire) - 1) / 1000
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="LINEAIRE")
     fin_communication(port, baudrate, timeout_s)
+    _enregistrer_duree_mouvement(duree_transmise_s)
     return True
 
 
@@ -483,6 +524,7 @@ def mouvement_point_lineaire(
     vitesse_mm_s: float,
 ) -> bool:
     """Lit la position courante puis rejoint le point en mouvement linéaire."""
+    attendre_fin_mouvement()
     return mouvementLineaire(
         depart=getposition(),
         arrivee=point,
@@ -696,6 +738,7 @@ def _position_cible_relative(
     ):
         raise ValueError("Le déplacement doit être un nombre réel fini en millimètres.")
 
+    attendre_fin_mouvement()
     depart = getposition()
     arrivee = list(depart)
     arrivee[axe] += float(n_mm)
@@ -779,20 +822,13 @@ def start() -> bool:
 def stop() -> bool:
     """Fait le homing, rejoint la pose de repos et demande l'arrêt après ce mouvement.
 
-    Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
-    par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
-    fin du mouvement en cours.
+    Le firmware doit répondre à STOP_AFTER_MOVE par STOP_QUEUED et différer la
+    coupure des moteurs jusqu'à la fin du mouvement.
     """
     if not homing():
         return False
 
-    _envoyer_commande_teensy(
-        "WAIT_MOTION",
-        "MOTION_DONE",
-        "/dev/serial0",
-        115200,
-        120,
-    )
+    attendre_fin_mouvement()
     depart = getposition()
     mouvement_effectue = mouvementLineaire(
         depart=depart,
