@@ -518,3 +518,68 @@ def calibrate_user_frame(base_points: np.ndarray) -> RigidTransform:
 
     rz = np.degrees(np.arctan2(vec_x[1], vec_x[0]))
     return user_frame_from_pose([origine[0], origine[1], base_points[:, 2].mean(), rz])
+
+
+def calibrate_user_frame_2points(origine, point_x) -> RigidTransform:
+    """
+    Construit le repère utilisateur par la méthode 2-points.
+
+    Les 2 points sont donnés dans le repère base (programmés, ou lus sur le robot) :
+        origine : origine du repère utilisateur
+        point_x : un point sur l'axe X, du côté des X positifs (à distance quelconque)
+
+    Axes du repère :
+        Z : vertical vers le haut, comme celui de la base (la plateforme reste horizontale)
+        X : direction horizontale de l'origine vers point_x, ramenée à une longueur de 1
+        Y : Z ∧ X, donc horizontal et perpendiculaire à X (à gauche de X, vu de dessus)
+
+    La hauteur du repère est celle de l'origine. Celle de point_x ne sert pas : deux points ne
+    suffisent pas à mesurer une pente, et le repère est horizontal.
+
+    Paramètres
+    ----------
+    origine, point_x : array-like [x, y, z] ou [x, y, z, rz]
+        Positions dans le repère base (mm). rz est ignoré.
+
+    Retour
+    ------
+    RigidTransform
+        Transformation T_base_user.
+    """
+    points = []
+    for nom, point in (("origine", origine), ("point_x", point_x)):
+        p = np.asarray(point, dtype=float)
+        if p.shape not in ((3,), (4,)):
+            raise ValueError(f"{nom} : position [x, y, z] ou [x, y, z, rz] attendue, reçu une shape {p.shape}")
+        if not np.isfinite(p).all():
+            raise ValueError(f"{nom} contient des NaN ou des infinis")
+        points.append(p[:3])
+
+    dx, dy = (points[1] - points[0])[:2]
+    if np.hypot(dx, dy) < 1e-6:
+        raise ValueError("Les 2 points ont le même x et le même y : la direction de l'axe X est indéfinie")
+    return user_frame_from_pose([*points[0], np.degrees(np.arctan2(dy, dx))])
+
+
+def _changer_repere_poses4(poses4, mat: np.ndarray) -> np.ndarray:
+    """Applique une matrice homogène (4, 4) à x, y, z de poses [x, y, z] ou [x, y, z, rz]."""
+    p = np.array(poses4, dtype=float)
+    if p.ndim not in (1, 2) or p.shape[-1] not in (3, 4):
+        raise ValueError(f"Poses [x, y, z] ou [x, y, z, rz] attendues, reçu une shape {p.shape}")
+    p[..., :3] = p[..., :3] @ mat[:3, :3].T + mat[:3, 3]
+    return p
+
+
+def poses4_user_to_base(poses4, user_frame=None) -> np.ndarray:
+    """
+    Convertit des poses du repère utilisateur vers le repère base (même shape en sortie).
+
+    rz ne change pas : dans les deux repères, c'est la rotation de la plateforme autour de Z de
+    la base (voir la convention des poses [x, y, z, rz] plus haut).
+    """
+    return _changer_repere_poses4(poses4, _hom(user_frame))
+
+
+def poses4_base_to_user(poses4, user_frame=None) -> np.ndarray:
+    """Convertit des poses du repère base vers le repère utilisateur : inverse de poses4_user_to_base."""
+    return _changer_repere_poses4(poses4, _inv_rigide(_hom(user_frame)))

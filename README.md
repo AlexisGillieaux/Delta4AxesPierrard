@@ -22,7 +22,7 @@ Ce projet regroupe le travail de l'équipe sur un robot **Delta à 4 axes** (3 b
 │
 ├── M2/                              # Repères, transformations, fonctions robot
 │   ├── delta_transform.py           # Repères outil / utilisateur, MGD/MGI avec repères, calibration
-│   ├── test_delta_transform.py      # 17 tests + graphiques de delta_transform.py
+│   ├── test_delta_transform.py      # 18 tests + graphiques de delta_transform.py
 │   ├── rigid_transform.py           # Classe RigidTransform (fournie par le professeur)
 │   ├── 01_Fonctions_Fast.py         # Points, repères, free drive, pince
 │   └── 02_Fonction_FAT.py           # Tests FAT (Factory Acceptance Tests)
@@ -186,6 +186,10 @@ Un repère incliné est refusé (`ValueError`), y compris un `RigidTransform` co
 # Repère utilisateur : 3 points à la même hauteur (pente ≤ 1°) : origine, point sur X, point côté Y positif
 T_user = tf.calibrate_user_frame(points_3x3)
 
+# Repère utilisateur, 2 points donnés : origine, point sur X. Z est vertical vers le haut, Y = Z ∧ X.
+# Sur le robot : creer_repere_utilisateur(origine, point_x) de Coords/fonctionrasp.py.
+T_user = tf.calibrate_user_frame_2points(origine, point_x)
+
 # Repère outil : poses de la bride [x, y, z, rz] (≥ 3, rz bien différents) avec le TCP posé sur un point fixe.
 # La longueur de l'outil (z) n'est pas observable et se donne à part.
 T_tool = tf.calibrate_tool_frame(poses_bride_nx4, z_outil=-80.0)
@@ -199,12 +203,13 @@ T_tool = tf.calibrate_tool_frame(poses_bride_nx4, z_outil=-80.0)
 | `delta_inverse_with_frames(pose, tool, user)` | Pose du TCP (`RigidTransform`) → angles ; `NaN` si inatteignable |
 | `delta_inverse_from_poses4(poses, tool, user)` | Poses `[x, y, z, rz]` → angles (conserve les rotations de plus de 180°) |
 | `delta_forward_to_poses4(angles, tool, user)` | Angles → poses `[x, y, z, rz]` |
+| `poses4_user_to_base(poses, user)`, `poses4_base_to_user(poses, user)` | Poses `[x, y, z, rz]` d'un repère à l'autre |
 | `DeltaInverse4`, `DeltaForward4` | Cinématique 4 axes sans repères (bride dans la base) |
 
 `tool` et `user` valent `None` (identité) s'ils ne sont pas donnés.
 
 ```bash
-python M2/test_delta_transform.py --sans-affichage     # 17 tests, image dans Output/
+python M2/test_delta_transform.py --sans-affichage     # 18 tests, image dans Output/
 ```
 
 Les tests vérifient notamment que l'origine du repère outil décrit bien une droite (écart ~1e-13 mm) avec un outil excentré, y compris pendant une rotation.

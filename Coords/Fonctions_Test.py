@@ -13,17 +13,18 @@ from fonctionrasp import (
     mouvementLineaire,
 )
 
-# Hauteur des tests (mm, repère de la base : z = 0 est l'axe des moteurs, hors de portée)
+# Hauteur des tests (mm, repère robot : z = 0 est l'axe des moteurs, hors de portée). Les deux tests
+# qui l'utilisent restent dans le repère robot, même si un repère utilisateur est actif.
 Z_TEST = -350
 
 
-def _aller_a(pose: Iterable[float]) -> None:
+def _aller_a(pose: Iterable[float], repere: str | None = None) -> None:
     """Amène le robot, d'où qu'il soit, à la pose de départ d'un test.
 
     Le Teensy refuse un mouvement dont le départ n'est pas la position du robot.
     """
     pose = tuple(pose)
-    position = getposition()
+    position = getposition(repere=repere)
     if math.dist(position[:3], pose[:3]) < 1:
         return
     print(f"Déplacement vers le départ du test : {pose}.")
@@ -34,6 +35,7 @@ def _aller_a(pose: Iterable[float]) -> None:
         acceleration_moteurs_deg_s2=40,
         vitesse_axe4_deg_s=30,
         acceleration_axe4_deg_s2=50,
+        repere=repere,
     )
 
 
@@ -52,7 +54,7 @@ def FAT_Répétabilité_Coins() -> None:
         "Vérifiez le montage du pointeur et la zone de travail. "
         "Tapez yes pour lancer le test."
     )
-    _aller_a(pose_centre)
+    _aller_a(pose_centre, repere="robot")
 
     for numero, direction in enumerate(sequence, start=1):
         point = poses_cardinales[direction]
@@ -66,6 +68,7 @@ def FAT_Répétabilité_Coins() -> None:
             acceleration_bras_deg_s2=30,
             vitesse_axe4_deg_s=30,
             acceleration_axe4_deg_s2=50,
+            repere="robot",
         )
         if not mouvement_effectue:
             raise RuntimeError(f"Le mouvement vers {direction} n'a pas été effectué.")
@@ -84,6 +87,7 @@ def FAT_Répétabilité_Coins() -> None:
             acceleration_bras_deg_s2=30,
             vitesse_axe4_deg_s=30,
             acceleration_axe4_deg_s2=50,
+            repere="robot",
         )
         if not mouvement_effectue:
             raise RuntimeError(f"Le retour au centre après {direction} a échoué.")
@@ -112,7 +116,7 @@ def fat_precision_robot() -> None:
         "Vérifiez les points, le montage du pointeur et la zone de travail. "
         "Tapez yes pour lancer le test."
     )
-    _aller_a(pose_depart)
+    _aller_a(pose_depart, repere="robot")
 
     for numero, point in enumerate(points, start=1):
         print(f"Phase linéaire : déplacement vers le point {numero}/10.")
@@ -125,6 +129,7 @@ def fat_precision_robot() -> None:
             acceleration_bras_deg_s2=60,
             vitesse_axe4_deg_s=60,
             acceleration_axe4_deg_s2=80,
+            repere="robot",
         )
         if not mouvement_effectue:
             raise RuntimeError(
@@ -150,6 +155,7 @@ def fat_precision_robot() -> None:
             acceleration_moteurs_deg_s2=30,
             vitesse_axe4_deg_s=30,
             acceleration_axe4_deg_s2=50,
+            repere="robot",
         )
         if not mouvement_effectue:
             raise RuntimeError(
