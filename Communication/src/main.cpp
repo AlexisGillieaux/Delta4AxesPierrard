@@ -1,7 +1,7 @@
 /*
  * main.cpp : programme du robot delta, sur le Teensy 4.1
  *
- * Le Raspberry Pi (Communication/fonctionrasp.py) calcule les trajectoires et les envoie par
+ * Le Raspberry Pi (Coords/fonctionrasp.py) calcule les trajectoires et les envoie par
  * Serial1. Le Teensy les vérifie, puis les fait exécuter par les variateurs A6-RS (RS485,
  * bibliothèque A6RS : un seul mode, les segments, pour les mouvements JOINT et LINEAIRE).
  *
@@ -29,9 +29,14 @@
  *   STOP                  -> STOPPED : FIN DE COMMUNICATION seulement (fonctionrasp.py l'envoie
  *                            juste après MATRIX_DONE) : le robot CONTINUE son mouvement
  *   OPEN n | CLOSE n      -> OK OPEN n | OK CLOSE n (pince : voir commanderPince)
- *   HOMING                -> MATRIX_DONE ou ERROR_... : mouvement JOINT vers HOMING_DEG (0 0 0,
- *                            bras horizontaux). Le Teensy fabrique lui-même la liste de points,
- *                            qui passe par les mêmes vérifications qu'une matrice reçue.
+ *   HOMING                -> MATRIX_DONE ou ERROR_... : mouvement JOINT vers la pose de homing
+ *                            (HOMING_DEG = 0 0 0, bras horizontaux, ou celle de SET_HOMING). Le
+ *                            Teensy fabrique lui-même la liste de points, qui passe par les mêmes
+ *                            vérifications qu'une matrice reçue, et attend comme elle son tour
+ *                            dans la file si un mouvement est en cours.
+ *   SET_HOMING x y z alpha -> HOMING_SET ou ERROR_SET_HOMING : nouvelle pose de homing, en mm dans
+ *                            le repère de la base (alpha : axe 4, pas encore piloté, ignoré). Rien
+ *                            ne bouge. Oubliée au redémarrage du Teensy (retour à HOMING_DEG).
  *   autre ligne           (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
  *
  * Commandes du PC seulement (moniteur série, majuscules ou minuscules) :
@@ -115,7 +120,8 @@ constexpr double ECART_LIGNE_MAX_MM = 15.0;      // ligne refusée si la bride s
 constexpr size_t CHEMIN_MAX = 200;              // points du chemin demandé gardés pour ce calcul
 constexpr size_t ECHANTILLONS_LIGNE = 1000;     // instants où la bride réelle est calculée
 
-/* HOMING : position de référence des bras et allure du mouvement (comme test_joint) */
+/* HOMING : position de référence des bras au démarrage (SET_HOMING la remplace) et allure du
+   mouvement (comme test_joint) */
 const double HOMING_DEG[NB_AXES] = {0.0, 0.0, 0.0};   // bras horizontaux : bride à z = -282,8 mm
 constexpr double HOMING_VITESSE_DEG_S = 20.0;   // 20°/s = 3,3 tr/min
 constexpr double HOMING_ACCEL_DEG_S2 = 40.0;
@@ -125,10 +131,10 @@ constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
 constexpr uint32_t PERIODE_LIVE_MS = 200;       // affichage en continu sur le PC (5 lignes/s)
 
 /* Cadre de travail de la bride (mm, repère de la base), comme trajectoires4Axes.py */
-/* Le cadre n'est pas atteignable partout (butées des bras -40° à 95°, géométrie mesurée) :
-   carré ±200 mm entier de z = -318 à -379 ; ±150 de -308 à -491 ; ±100 de -288 à -557 ;
-   ±50 de -255 à -601 ; centre de -204 à -629. Le carré ±250 n'est jamais atteignable en
-   entier. Hors de ça, les points sont refusés par les butées (ERROR_ANGLE_HORS_BUTEES). */
+/* Le cadre n'est pas atteignable partout (butées des bras -50° à 110°, géométrie mesurée) :
+   carré ±250 mm entier de z = -297 à -310 ; ±200 de -295 à -454 ; ±150 de -288 à -530 ; ±100 de
+   -273 à -579 ; disque de 250 mm de rayon (limite de fonctionrasp.py) de -296 à -492. Hors de
+   ça, les points sont refusés par les butées (ERROR_ANGLE_HORS_BUTEES). */
 const double CADRE_MIN_MM[3] = {-250.0, -250.0, -600.0};
 const double CADRE_MAX_MM[3] = {250.0, 250.0, -250.0};
 
@@ -207,6 +213,8 @@ constexpr uint32_t CONFIRMATION_OFF_MS = 10000; // off : oui à taper dans les 1
 bool coupleCoupe = false;                       // couple coupé par off : pas de remise automatique
 bool offEnAttente = false;                      // off tapé, oui attendu
 uint32_t offDemandeMs = 0;
+
+double homingDeg[NB_AXES] = {HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2]};   // pose visée par HOMING
 
 bool affichageContinu = false;                  // commande live du PC
 uint32_t periodeLiveMs = PERIODE_LIVE_MS;
@@ -343,6 +351,31 @@ bool directe(const double angle[3], double p[3])
     const double signe = (zPlus < zMoins) ? 1.0 : -1.0;
     for (int k = 0; k < 3; k++) {
         p[k] = A1[k] + xl * ex[k] + yl * ey[k] + signe * zl * ez[k];
+    }
+    return true;
+}
+
+/* Cinématique inverse de DeltaCoord (solve_one_arm) : position de la bride (mm) -> angles des
+   bras (degrés). false si le point est hors de portée, ou pas sous la base (z >= 0). */
+bool inverse(const double p[3], double angle[3])
+{
+    const double ROTATION_DEG[3] = {0.0, -120.0, 120.0};   // ramène chaque bras sur l'axe y
+    const double a = W_BASE - R_PLAT;
+    if (!(p[2] < 0.0)) {
+        return false;
+    }
+    for (int b = 0; b < 3; b++) {
+        const double c = cos(ROTATION_DEG[b] * DEG_TO_RAD), s = sin(ROTATION_DEG[b] * DEG_TO_RAD);
+        const double x = p[0] * c - p[1] * s;
+        const double y = p[0] * s + p[1] * c;
+        const double E = 2.0 * L_BRAS * (y + a);
+        const double F = 2.0 * L_BRAS * p[2];   // < 0 : le dénominateur plus bas est toujours > 0
+        const double G = x * x + y * y + p[2] * p[2] + a * a + L_BRAS * L_BRAS + 2.0 * a * y - L_BARRE * L_BARRE;
+        const double discriminant = E * E + F * F - G * G;
+        if (!(discriminant >= 0.0)) {
+            return false;
+        }
+        angle[b] = 2.0 * atan((G + E) / (sqrt(discriminant) - F)) * RAD_TO_DEG;
     }
     return true;
 }
@@ -995,8 +1028,10 @@ void accepterMatrice(Source source)
 
 /* ------------------------- Homing ------------------------- */
 
-/* Mouvement JOINT de la position actuelle vers HOMING_DEG. Le codeur est absolu (zéro réglé
-   au variateur) : pas de recherche d'origine, on va simplement à la pose de référence.
+/* Mouvement JOINT vers la pose de homing (homingDeg), depuis la position actuelle ou, si des
+   mouvements sont en cours, depuis la fin du dernier : les fonctions du Raspberry rendent la
+   main dès qu'un mouvement est lancé, homing() peut donc arriver pendant le précédent.
+   Le codeur est absolu (zéro réglé au variateur) : pas de recherche d'origine.
    Le Teensy fabrique la liste de points comme le ferait le Raspberry (un point toutes les
    HOMING_PAS_MS, profil trapézoïdal, les 3 bras partent et arrivent ensemble), puis la
    traite comme une matrice reçue : mêmes vérifications, même lancement. */
@@ -1013,12 +1048,8 @@ void lancerHoming(Source source)
         repondre(source, "ERROR_HOMING (une matrice est en cours de reception)");
         return;
     }
-    if (enMouvement() || fileTaille > 0) {
-        repondre(source, "ERROR_HOMING (mouvement en cours : attendre la fin, ou arret depuis le PC)");
-        return;
-    }
     int32_t depart[NB_AXES];
-    if (!bus.lirePositions(ADRESSES, NB_AXES, depart)) {
+    if (!departAttendu(depart)) {
         snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS : %s", erreurBus());
         repondre(source, message);
         return;
@@ -1026,8 +1057,8 @@ void lancerHoming(Source source)
     int32_t cible[NB_AXES];
     double distanceMax = 0.0;                   // degrés, le bras qui a le plus à faire
     for (size_t a = 0; a < NB_AXES; a++) {
-        cible[a] = A6RSPlanif::impulsionsDepuisAngle(HOMING_DEG[a], ZERO_PAS[a], SENS[a], pasParTour[a]);
-        distanceMax = max(distanceMax, fabs(HOMING_DEG[a] - angleDe(a, depart[a])));
+        cible[a] = A6RSPlanif::impulsionsDepuisAngle(homingDeg[a], ZERO_PAS[a], SENS[a], pasParTour[a]);
+        distanceMax = max(distanceMax, fabs(homingDeg[a] - angleDe(a, depart[a])));
     }
     const double tMin = max(HOMING_DUREE_MIN_S,
                             A6RSPlanif::tempsMinTrapeze(distanceMax, HOMING_VITESSE_DEG_S, HOMING_ACCEL_DEG_S2));
@@ -1047,7 +1078,7 @@ void lancerHoming(Source source)
         }
     }
     journal("   Homing : (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f) deg en %.2f s (%u points)", angleDe(0, depart[0]),
-            angleDe(1, depart[1]), angleDe(2, depart[2]), HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2], T,
+            angleDe(1, depart[1]), angleDe(2, depart[2]), homingDeg[0], homingDeg[1], homingDeg[2], T,
             (unsigned)(intervalles + 1));
     rx = Reception();                           // rx.active reste false : rien n'est en réception
     rx.source = source;
@@ -1056,6 +1087,61 @@ void lancerHoming(Source source)
     rx.nbPoints = intervalles + 1;
     rx.pasMs = HOMING_PAS_MS;
     accepterMatrice(source);
+}
+
+/* SET_HOMING x y z alpha (arguments : le texte après le mot SET_HOMING) : pose visée par les
+   prochains HOMING. Rien ne bouge ; une pose refusée laisse l'ancienne en place. */
+void commandeSetHoming(Source source, const char *arguments)
+{
+    journal("%s -> Teensy : SET_HOMING%s", nomSource(source), arguments);
+    double v[4];                                // x, y, z (mm), alpha (degrés)
+    const char *curseur = arguments;
+    bool lu = true;
+    for (int k = 0; k < 4 && lu; k++) {
+        char *fin;
+        v[k] = strtod(curseur, &fin);
+        lu = fin != curseur && (*fin == ' ' || *fin == '\0') && isfinite(v[k]);
+        curseur = fin;
+    }
+    while (*curseur == ' ') {
+        curseur++;
+    }
+    if (!lu || *curseur != '\0') {
+        repondre(source, "ERROR_SET_HOMING (4 nombres attendus : SET_HOMING x y z alpha)");
+        return;
+    }
+    char message[192];
+    if (!dansCadre(v)) {
+        snprintf(message, sizeof(message),
+                 "ERROR_SET_HOMING (hors du cadre : x %.0f a %.0f, y %.0f a %.0f, z %.0f a %.0f mm)", CADRE_MIN_MM[0],
+                 CADRE_MAX_MM[0], CADRE_MIN_MM[1], CADRE_MAX_MM[1], CADRE_MIN_MM[2], CADRE_MAX_MM[2]);
+        repondre(source, message);
+        return;
+    }
+    /* Angles des bras, puis retour par la cinématique directe : elle doit redonner la pose */
+    double angle[3], p[3];
+    if (!inverse(v, angle) || !directe(angle, p) || fabs(p[0] - v[0]) > 0.01 || fabs(p[1] - v[1]) > 0.01
+        || fabs(p[2] - v[2]) > 0.01) {
+        repondre(source, "ERROR_SET_HOMING (pose hors de portee des bras)");
+        return;
+    }
+    for (size_t a = 0; a < NB_AXES; a++) {
+        if (angle[a] < ANGLE_MIN_DEG[a] || angle[a] > ANGLE_MAX_DEG[a]) {
+            snprintf(message, sizeof(message), "ERROR_SET_HOMING (butee : bras %u a %.2f deg, [%.0f, %.0f])",
+                     (unsigned)(a + 1), angle[a], ANGLE_MIN_DEG[a], ANGLE_MAX_DEG[a]);
+            repondre(source, message);
+            return;
+        }
+    }
+    for (size_t a = 0; a < NB_AXES; a++) {
+        homingDeg[a] = angle[a];
+    }
+    repondre(source, "HOMING_SET");
+    journal("   Homing : bride (%.1f, %.1f, %.1f) mm = bras (%.2f, %.2f, %.2f) deg, jusqu'au redemarrage du Teensy", v[0],
+            v[1], v[2], angle[0], angle[1], angle[2]);
+    if (v[3] != 0.0) {
+        journal("   (alpha = %.2f deg ignore : axe 4 = servo Dynamixel, pas encore pilote)", v[3]);
+    }
 }
 
 /* ------------------------- Pince ------------------------- */
@@ -1392,6 +1478,9 @@ void traiterLigne(Source source, char *texte)
         commandePince(source, texte);
     } else if (strcmp(texte, "HOMING") == 0 || (source == Source::PC && strcasecmp(texte, "homing") == 0)) {
         lancerHoming(source);
+    } else if ((source == Source::PC ? strncasecmp(texte, "SET_HOMING", 10) : strncmp(texte, "SET_HOMING", 10)) == 0
+               && (texte[10] == ' ' || texte[10] == '\0')) {
+        commandeSetHoming(source, texte + 10);
     } else if (source == Source::PC && strcmp(texte, "?") == 0) {
         afficherEtat();
     } else if (source == Source::PC && strcasecmp(texte, "pos") == 0) {
@@ -1444,7 +1533,7 @@ void afficherBanniere()
 {
     journal("=== Robot delta : Raspberry sur Serial1, %u variateurs sur Serial2 (RS485) ===", (unsigned)NB_AXES);
     journal("Commandes du Raspberry aussi acceptees ici ; Entree ou ? : etat du robot.");
-    journal("PC : homing (bras a 0 0 0) | pos | live (position en continu) | live 100 | arret | regl | off | on");
+    journal("PC : homing | set_homing x y z 0 | pos | live (position en continu) | live 100 | arret | regl | off | on");
     afficherEtat();
 }
 
