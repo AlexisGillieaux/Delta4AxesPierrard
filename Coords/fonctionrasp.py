@@ -3,7 +3,6 @@ import trajectoires4Axes
 from trajectoires4Axes import *
 from collections.abc import Iterable
 import math
-import time
 from numbers import Integral, Real
 
 __all__ = [
@@ -30,17 +29,6 @@ __all__ = [
     "ouvrirpince",
     "fermerpince",
 ]
-
-_MARGE_ARRIVEE_TEENSY_S = 6.0
-_DUREE_MAX_HOMING_S = 9.0
-_fin_mouvement_prevue = 0.0
-
-
-def _enregistrer_duree_mouvement(duree_s: float) -> None:
-    global _fin_mouvement_prevue
-
-    debut = max(time.monotonic(), _fin_mouvement_prevue)
-    _fin_mouvement_prevue = debut + duree_s + _MARGE_ARRIVEE_TEENSY_S
 
 
 def protocole_raspberry_teensy(
@@ -267,7 +255,6 @@ def homing(
     resultat = _envoyer_commande_teensy(
         "HOMING", "MATRIX_DONE", port, baudrate, timeout_s
     )
-    _enregistrer_duree_mouvement(_DUREE_MAX_HOMING_S)
     print("Homing lancé par le Teensy.")
     return resultat
 
@@ -275,23 +262,14 @@ def homing(
 def attendre_fin_mouvement(
     timeout_s: float = 120,
 ) -> bool:
-    """Attend la durée prévue des mouvements lancés par ce module."""
-    if (
-        isinstance(timeout_s, bool)
-        or not isinstance(timeout_s, (int, float))
-        or not math.isfinite(timeout_s)
-        or timeout_s <= 0
-    ):
-        raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
+    """Attend que le robot ait fini tous ses mouvements, même ceux d'un autre programme.
 
-    global _fin_mouvement_prevue
-    attente_s = _fin_mouvement_prevue - time.monotonic()
-    if attente_s > timeout_s:
-        raise TimeoutError("Le mouvement dépasse le délai d'attente autorisé.")
-    if attente_s > 0:
-        time.sleep(attente_s)
-    _fin_mouvement_prevue = 0.0
-    return True
+    Le Teensy répond MOTION_DONE à WAIT_MOTION dès que le robot est arrivé. RuntimeError si
+    un mouvement a échoué, TimeoutError si rien n'est fini après timeout_s.
+    """
+    return _envoyer_commande_teensy(
+        "WAIT_MOTION", "MOTION_DONE", "/dev/serial0", 115200, timeout_s
+    )
 
 
 def set_homing(
@@ -390,16 +368,6 @@ def getposition(
     return position
 
 
-def _position_a_l_arret() -> tuple[float, float, float, float]:
-    """Attend la fin des mouvements en cours, puis lit la position.
-
-    Les fonctions de mouvement rendent la main dès le lancement : sans cette attente, la
-    position serait lue en route et le Teensy refuserait le départ du mouvement suivant.
-    """
-    _envoyer_commande_teensy("WAIT_MOTION", "MOTION_DONE", "/dev/serial0", 115200, 120)
-    return getposition()
-
-
 def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
     try:
         valeurs = tuple(float(valeur) for valeur in point)
@@ -460,10 +428,8 @@ def mouvementJoint(
         [round(float(angle*100)) for angle in point] + [pas_ms]
         for point in trajectoire
     ]
-    duree_transmise_s = pas_ms * (len(trajectoire) - 1) / 1000
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="JOINT")
     fin_communication(port, baudrate, timeout_s)
-    _enregistrer_duree_mouvement(duree_transmise_s)
     return True
 
 
@@ -527,10 +493,8 @@ def mouvementLineaire(
         [round(float(angle*100)) for angle in point] + [pas_ms]
         for point in trajectoire
     ]
-    duree_transmise_s = pas_ms * (len(trajectoire) - 1) / 1000
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="LINEAIRE")
     fin_communication(port, baudrate, timeout_s)
-    _enregistrer_duree_mouvement(duree_transmise_s)
     return True
 
 
@@ -541,7 +505,7 @@ def mouvement_point_lineaire(
     """Lit la position courante puis rejoint le point en mouvement linéaire."""
     attendre_fin_mouvement()
     return mouvementLineaire(
-        depart=_position_a_l_arret(),
+        depart=getposition(),
         arrivee=point,
         vitesse_mm_s=vitesse_mm_s,
         acceleration_mm_s2=30,
