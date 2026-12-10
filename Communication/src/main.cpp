@@ -41,6 +41,14 @@
  *                            base), calculée avec les positions lues dans les variateurs. Possible
  *                            aussi pendant un mouvement ou hors couple. ERROR_GETPOSITION si un
  *                            variateur ne répond pas.
+ *   WAIT_MOTION           -> MOTION_DONE, envoyé seulement quand le mouvement en cours et la file
+ *                            sont finis (tout de suite si rien ne bouge) ; ERROR ... si un mouvement
+ *                            a échoué ou si le robot n'est plus prêt
+ *   STOP_AFTER_MOVE       -> STOP_QUEUED, puis COUPE LE COUPLE quand les mouvements sont finis (fin de
+ *                            stop() du Raspberry). Refusé (ERROR_...) si le plateau devait s'arrêter
+ *                            plus haut que ARRET_Z_MAX_MM. Un mouvement qui échoue ou qu'on arrête
+ *                            annule la coupure. Ensuite le robot reste hors couple : HOMING (start()
+ *                            du Raspberry) ou on (PC) le remet sous couple.
  *   autre ligne           (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
  *
  * Commandes du PC seulement (moniteur série, majuscules ou minuscules) :
@@ -60,7 +68,8 @@
  *
  * Sécurités : le robot ne lâche jamais ses bras.
  *   - Le couple n'est jamais coupé par ce programme, SAUF par la commande off du PC, après
- *     confirmation : un arrêt relâche seulement DI6, les moteurs tiennent leur position.
+ *     confirmation, et par STOP_AFTER_MOVE, une fois le plateau arrivé en bas. Un arrêt ou une
+ *     erreur relâche seulement DI6, les moteurs tiennent leur position.
  *   - Chaque matrice est vérifiée avant d'être acceptée : angles dans les butées, vitesse,
  *     configuration possible pour le delta (cinématique de DeltaCoord), arrivée dans le
  *     cadre de travail, départ = position du robot (ou fin du mouvement précédent).
@@ -131,6 +140,10 @@ constexpr double HOMING_VITESSE_DEG_S = 20.0;   // 20°/s = 3,3 tr/min
 constexpr double HOMING_ACCEL_DEG_S2 = 40.0;
 constexpr double HOMING_DUREE_MIN_S = 0.5;
 constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
+
+/* STOP_AFTER_MOVE : pas de coupure du couple si le plateau s'arrête plus haut (il tomberait).
+   stop() de fonctionrasp.py coupe à z = -460 */
+constexpr double ARRET_Z_MAX_MM = -450.0;
 
 constexpr uint32_t PERIODE_LIVE_MS = 200;       // affichage en continu sur le PC (5 lignes/s)
 
@@ -214,7 +227,11 @@ LecteurLigne lignePC;
 bool pcConnecte = false;
 
 constexpr uint32_t CONFIRMATION_OFF_MS = 10000; // off : oui à taper dans les 10 s
-bool coupleCoupe = false;                       // couple coupé par off : pas de remise automatique
+bool coupleCoupe = false;                       // couple coupé exprès : pas de remise automatique
+bool coupeParArret = false;                     // ... par STOP_AFTER_MOVE : HOMING peut le remettre
+bool arretDemande = false;                      // STOP_AFTER_MOVE reçu : couper à la fin des mouvements
+bool attenteFin = false;                        // WAIT_MOTION reçu : MOTION_DONE à la fin des mouvements
+Source attenteFinSource = Source::RASPBERRY;
 bool offEnAttente = false;                      // off tapé, oui attendu
 uint32_t offDemandeMs = 0;
 
@@ -412,9 +429,20 @@ void viderFile()
     fileTaille = 0;
 }
 
+/* STOP_AFTER_MOVE en attente, mais le mouvement n'est pas allé au bout : le plateau n'est pas
+   là où il devait être, les moteurs continuent de le tenir */
+void annulerArret()
+{
+    if (arretDemande) {
+        arretDemande = false;
+        journal("STOP_AFTER_MOVE annule : le mouvement n'est pas alle au bout, moteurs NON coupes");
+    }
+}
+
 /* Échec d'un mouvement : dit au Raspberry au prochain PING (il ne lit rien entre deux envois) */
 void signalerErreur(const char *message)
 {
+    annulerArret();
     versAscii(message, erreurASignaler, sizeof(erreurASignaler));
     journal("ERREUR : %s (sera dite au prochain PING)", erreurASignaler);
 }
@@ -422,6 +450,7 @@ void signalerErreur(const char *message)
 /* Défaut : mouvement arrêté (DI6 relâchée), file vidée, moteurs JAMAIS coupés */
 void passerEnDefaut(const char *message)
 {
+    annulerArret();
     if (enMouvement()) {
         bus.arreterMouvement(suivi);
     }
@@ -936,6 +965,10 @@ void accepterMatrice(Source source)
         repondre(source, message);
         return;
     }
+    if (arretDemande) {
+        repondre(source, "ERROR_ARRET_DEMANDE (stop() en cours : les moteurs vont etre coupes, puis start())");
+        return;
+    }
     journalExtremites();
     if (!verifierUnites(message, sizeof(message))) {
         repondre(source, message);
@@ -1032,6 +1065,8 @@ void accepterMatrice(Source source)
 
 /* ------------------------- Homing ------------------------- */
 
+void remettreCouple();
+
 /* Mouvement JOINT vers la pose de homing (homingDeg), depuis la position actuelle ou, si des
    mouvements sont en cours, depuis la fin du dernier : les fonctions du Raspberry rendent la
    main dès qu'un mouvement est lancé, homing() peut donc arriver pendant le précédent.
@@ -1042,6 +1077,9 @@ void accepterMatrice(Source source)
 void lancerHoming(Source source)
 {
     journal("%s -> Teensy : HOMING", nomSource(source));
+    if (coupleCoupe && coupeParArret) {
+        remettreCouple();                       // start() après stop() ; jamais après off (il faut on)
+    }
     char message[192];
     if (etat != EtatRobot::PRET) {
         snprintf(message, sizeof(message), "ERROR_ROBOT_PAS_PRET : %s", raison);
@@ -1228,6 +1266,7 @@ bool lireBras(int32_t pos[NB_AXES], double angle[NB_AXES])
 /* GETPOSITION : position de la bride à cet instant, pour getposition() du Raspberry */
 void commandeGetPosition(Source source)
 {
+    journal("%s -> Teensy : GETPOSITION", nomSource(source));
     char message[192];
     int32_t pos[NB_AXES];
     double angle[3], p[3];
@@ -1382,8 +1421,24 @@ void demanderOff()
             (unsigned long)(CONFIRMATION_OFF_MS / 1000));
 }
 
-/* off confirmé : mouvement arrêté, file vidée, S-OFF de tous les moteurs. Le robot reste hors
-   couple (pas de remise automatique) jusqu'à la commande on. */
+/* S-OFF de tous les moteurs. Le robot reste hors couple, sans remise automatique */
+void couperCouple(const char *pourquoi, bool parArret)
+{
+    finAnnoncee = true;
+    arretDemande = false;
+    coupleCoupe = true;
+    coupeParArret = parArret;
+    etat = EtatRobot::DEFAUT;
+    snprintf(raison, sizeof(raison), "%s", pourquoi);
+    if (bus.couperTous(ADRESSES, NB_AXES)) {
+        journal("COUPLE COUPE : moteurs libres. Pour les remettre sous couple : on%s.",
+                parArret ? ", ou start() du Raspberry" : "");
+    } else {
+        journal("COUPURE INCOMPLETE : %s", erreurBus());
+    }
+}
+
+/* off confirmé : mouvement arrêté, file vidée, couple coupé jusqu'à la commande on */
 void couperDepuisPC()
 {
     if (enMouvement() || fileTaille > 0) {
@@ -1393,31 +1448,81 @@ void couperDepuisPC()
         signalerErreur("mouvement arrete : couple coupe depuis le PC");
     }
     viderFile();
-    finAnnoncee = true;
-    coupleCoupe = true;
-    etat = EtatRobot::DEFAUT;
-    snprintf(raison, sizeof(raison), "couple coupe depuis le PC (commande on pour le remettre)");
-    if (bus.couperTous(ADRESSES, NB_AXES)) {
-        journal("COUPLE COUPE : moteurs libres. Tapez on pour les remettre sous couple.");
+    couperCouple("couple coupe depuis le PC (commande on pour le remettre)", false);
+}
+
+/* WAIT_MOTION : la réponse part de repondreFinMouvements(), quand tout est fini */
+void commandeWaitMotion(Source source)
+{
+    journal("%s -> Teensy : WAIT_MOTION", nomSource(source));
+    attenteFin = true;
+    attenteFinSource = source;
+}
+
+void repondreFinMouvements()
+{
+    if (!attenteFin || (etat == EtatRobot::PRET && (enMouvement() || fileTaille > 0))) {
+        return;
+    }
+    attenteFin = false;
+    char message[192];
+    if (erreurASignaler[0] != '\0') {
+        snprintf(message, sizeof(message), "ERROR MOUVEMENT PRECEDENT : %s", erreurASignaler);
+        erreurASignaler[0] = '\0';
+        repondre(attenteFinSource, message);
+    } else if (etat != EtatRobot::PRET) {
+        snprintf(message, sizeof(message), "ERROR ROBOT PAS PRET : %s", raison);
+        repondre(attenteFinSource, message);
     } else {
-        journal("COUPURE INCOMPLETE : %s", erreurBus());
+        repondre(attenteFinSource, "MOTION_DONE");
     }
 }
 
-/* Commande on du PC : remise sous couple sur place (les moteurs tiennent les bras là où ils
-   sont), après off ou pour réessayer tout de suite après un défaut */
+/* STOP_AFTER_MOVE : coupure du couple demandée pour la fin des mouvements (voir loop). Refusée si
+   le dernier mouvement a échoué ou si le plateau devait s'arrêter plus haut que ARRET_Z_MAX_MM. */
+void commandeStopAfterMove(Source source)
+{
+    journal("%s -> Teensy : STOP_AFTER_MOVE", nomSource(source));
+    char message[192];
+    int32_t fin[NB_AXES];
+    double angle[3], p[3];
+    if (etat != EtatRobot::PRET) {
+        snprintf(message, sizeof(message), "ERROR ROBOT PAS PRET : %s", raison);
+    } else if (erreurASignaler[0] != '\0') {
+        snprintf(message, sizeof(message), "ERROR MOUVEMENT PRECEDENT : %s", erreurASignaler);
+        erreurASignaler[0] = '\0';
+    } else if (!departAttendu(fin)) {
+        snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS : %s", erreurBus());
+    } else {
+        for (int b = 0; b < 3; b++) {
+            angle[b] = angleDe(b, fin[b]);
+        }
+        if (!directe(angle, p) || p[2] > ARRET_Z_MAX_MM) {
+            snprintf(message, sizeof(message),
+                     "ERROR_STOP_AFTER_MOVE (plateau trop haut pour couper les moteurs : z doit etre sous %.0f mm)",
+                     ARRET_Z_MAX_MM);
+        } else {
+            arretDemande = true;
+            snprintf(message, sizeof(message), "STOP_QUEUED");
+        }
+    }
+    repondre(source, message);
+}
+
+/* Remise sous couple sur place (les moteurs tiennent les bras là où ils sont) : commande on du PC,
+   après off ou pour réessayer tout de suite après un défaut ; HOMING après STOP_AFTER_MOVE */
 void remettreCouple()
 {
     coupleCoupe = false;
     if (etat == EtatRobot::PRET) {
-        journal("on : moteurs deja sous couple");
+        journal("Moteurs deja sous couple");
         return;
     }
-    journal("on : remise sous couple, les moteurs tiennent les bras la ou ils sont");
+    journal("Remise sous couple : les moteurs tiennent les bras la ou ils sont");
     derniereRepriseMs = millis();
     essayerReprise();
     if (etat != EtatRobot::PRET) {
-        journal("on : impossible pour l'instant : %s", raison);
+        journal("Remise sous couple impossible pour l'instant : %s", raison);
     }
 }
 
@@ -1473,6 +1578,13 @@ void traiterLigne(Source source, char *texte)
         return;
     }
 
+    /* Nouvelle commande de celui qui attendait MOTION_DONE : il n'attend plus, ne pas mélanger les
+       réponses (une ligne parasite, elle, ne change rien : voir la fin) */
+    const bool attendait = attenteFin && source == attenteFinSource;
+    if (attendait) {
+        attenteFin = false;
+    }
+
     if (strcmp(texte, "PING") == 0) {
         journal("%s -> Teensy : PING", nomSource(source));
         char message[192];
@@ -1513,6 +1625,10 @@ void traiterLigne(Source source, char *texte)
         commandeSetHoming(source, texte + 10);
     } else if (strcmp(texte, "GETPOSITION") == 0) {
         commandeGetPosition(source);
+    } else if (strcmp(texte, "WAIT_MOTION") == 0) {
+        commandeWaitMotion(source);
+    } else if (strcmp(texte, "STOP_AFTER_MOVE") == 0) {
+        commandeStopAfterMove(source);
     } else if (source == Source::PC && strcmp(texte, "?") == 0) {
         afficherEtat();
     } else if (source == Source::PC && strcasecmp(texte, "pos") == 0) {
@@ -1528,6 +1644,7 @@ void traiterLigne(Source source, char *texte)
     } else if (source == Source::PC && strcasecmp(texte, "on") == 0) {
         remettreCouple();
     } else {
+        attenteFin = attenteFin || attendait;
         journal("%s -> Teensy : \"%s\" (pas une commande : ignoree)", nomSource(source), texte);
     }
 }
@@ -1627,10 +1744,16 @@ void loop()
         if (etat == EtatRobot::PRET && !enMouvement() && fileTaille > 0) {
             lancerSuivant();
         }
-    } else if (!coupleCoupe && maintenant - derniereRepriseMs >= REPRISE_MS) {   // après off : attendre on
+        /* STOP_AFTER_MOVE : tous les mouvements sont allés au bout, le plateau est en bas */
+        if (arretDemande && etat == EtatRobot::PRET && !enMouvement() && fileTaille == 0) {
+            repondreFinMouvements();            // WAIT_MOTION éventuel : avant de quitter PRET
+            couperCouple("moteurs coupes par stop() : start() pour repartir", true);
+        }
+    } else if (!coupleCoupe && maintenant - derniereRepriseMs >= REPRISE_MS) {   // coupé exprès : attendre on ou HOMING
         derniereRepriseMs = maintenant;
         essayerReprise();
     }
+    repondreFinMouvements();
 
     /* Affichage en continu sur le PC (commande live) ; variateur muet : un essai toutes les 2 s */
     if (affichageContinu && pc && (int32_t)(millis() - prochainAffichageMs) >= 0) {

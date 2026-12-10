@@ -135,12 +135,14 @@ def envoie_matrice(
 
     prefixe_type = f"TYPE {type_mouvement}\n" if type_mouvement else ""
     trame = prefixe_type + "START_MATRIX\n" + "\n".join(lignes) + "\nEND_MATRIX\n"
+    # Une longue matrice met plus de timeout_s à partir (10 bits par octet sur la liaison)
+    duree_envoi_s = len(trame) * 10 / baudrate
     try:
         with serial.Serial(
             port.strip(),
             baudrate=baudrate,
             timeout=timeout_s,
-            write_timeout=timeout_s,
+            write_timeout=timeout_s + duree_envoi_s,
         ) as liaison:
             liaison.reset_input_buffer()
             liaison.write(trame.encode("ascii"))
@@ -256,9 +258,12 @@ def _envoyer_commande_teensy(
 def homing(
     port: str = "/dev/serial0",
     baudrate: int = 115200,
-    timeout_s: float = 2,
+    timeout_s: float = 10,
 ) -> bool:
-    """Demande au Teensy de calculer et lancer le mouvement de homing."""
+    """Demande au Teensy de calculer et lancer le mouvement de homing.
+
+    Après stop(), le Teensy remet d'abord les moteurs sous couple : environ 2 s.
+    """
     resultat = _envoyer_commande_teensy(
         "HOMING", "MATRIX_DONE", port, baudrate, timeout_s
     )
@@ -383,6 +388,16 @@ def getposition(
         raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
 
     return position
+
+
+def _position_a_l_arret() -> tuple[float, float, float, float]:
+    """Attend la fin des mouvements en cours, puis lit la position.
+
+    Les fonctions de mouvement rendent la main dès le lancement : sans cette attente, la
+    position serait lue en route et le Teensy refuserait le départ du mouvement suivant.
+    """
+    _envoyer_commande_teensy("WAIT_MOTION", "MOTION_DONE", "/dev/serial0", 115200, 120)
+    return getposition()
 
 
 def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
@@ -526,7 +541,7 @@ def mouvement_point_lineaire(
     """Lit la position courante puis rejoint le point en mouvement linéaire."""
     attendre_fin_mouvement()
     return mouvementLineaire(
-        depart=getposition(),
+        depart=_position_a_l_arret(),
         arrivee=point,
         vitesse_mm_s=vitesse_mm_s,
         acceleration_mm_s2=30,
@@ -815,16 +830,19 @@ def mouvement_point_lineaire_z(n_mm: Real, vitesse_mm_s: Real) -> bool:
 
 
 def start() -> bool:
-    """Lance le homing du robot."""
+    """Remet les moteurs sous couple si stop() les a coupés, puis lance le homing du robot."""
     return homing()
 
 
 def stop() -> bool:
     """Fait le homing, rejoint la pose de repos et demande l'arrêt après ce mouvement.
 
-    Le firmware doit répondre à STOP_AFTER_MOVE par STOP_QUEUED et différer la
-    coupure des moteurs jusqu'à la fin du mouvement.
+    Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
+    par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
+    fin du mouvement en cours. Le Teensy refuse de couper si le plateau s'arrête
+    au-dessus de z = -450 (ARRET_Z_MAX_MM dans main.cpp).
     """
+    protocole_raspberry_teensy()  # erreur si déjà arrêté : homing() remettrait les moteurs en marche
     if not homing():
         return False
 
@@ -832,7 +850,7 @@ def stop() -> bool:
     depart = getposition()
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -480, 0),
+        arrivee=(0, 0, -460, 0),
         vitesse_mm_s=10,
         acceleration_mm_s2=30,
         vitesse_bras_deg_s=10,
