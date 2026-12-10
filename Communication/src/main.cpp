@@ -86,8 +86,8 @@ constexpr size_t NB_AXES = 3;
 const uint8_t ADRESSES[NB_AXES] = {1, 2, 3};                     // C0A.00 de chaque variateur
 const int32_t ZERO_PAS[NB_AXES] = {5000, 5000, 5000};            // position à θ = 0 (bras horizontal)
 const int8_t SENS[NB_AXES] = {1, 1, 1};                          // +1 : θ augmente avec la position
-const double ANGLE_MIN_DEG[NB_AXES] = {-40.0, -40.0, -40.0};     // butées logicielles (à adapter)
-const double ANGLE_MAX_DEG[NB_AXES] = {95.0, 95.0, 95.0};        // bras pendants au repos : 90°
+const double ANGLE_MIN_DEG[NB_AXES] = {-50.0, -50.0, -50.0};     // butées logicielles (à adapter)
+const double ANGLE_MAX_DEG[NB_AXES] = {110.0, 110.0, 110.0};        // bras pendants au repos : 90°
 constexpr int32_t TOLERANCE_ARRIVEE_PAS = 25;   // "arrivé" à moins de 25 pas (0,9°) de la cible
 constexpr uint32_t DELAI_ARRIVEE_MS = 6000;     // laissé après la durée prévue : avec le réglage actuel
                                                 // (C00.06 à 100 %), les derniers pas sont lents
