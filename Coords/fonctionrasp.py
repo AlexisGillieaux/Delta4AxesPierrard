@@ -508,11 +508,11 @@ def mouvement_point_lineaire(
         depart=getposition(),
         arrivee=point,
         vitesse_mm_s=vitesse_mm_s,
-        acceleration_mm_s2=30,
-        vitesse_bras_deg_s=10,
-        acceleration_bras_deg_s2=30,
-        vitesse_axe4_deg_s=30,
-        acceleration_axe4_deg_s2=50,
+        acceleration_mm_s2=60,
+        vitesse_bras_deg_s=60,
+        acceleration_bras_deg_s2=60,
+        vitesse_axe4_deg_s=60,
+        acceleration_axe4_deg_s2=60,
     )
 
 
@@ -770,11 +770,11 @@ def _mouvement_relatif_lineaire(
         depart=depart,
         arrivee=arrivee,
         vitesse_mm_s=float(vitesse_mm_s),
-        acceleration_mm_s2=30,
-        vitesse_bras_deg_s=10,
-        acceleration_bras_deg_s2=30,
-        vitesse_axe4_deg_s=30,
-        acceleration_axe4_deg_s2=50,
+        acceleration_mm_s2=300,
+        vitesse_bras_deg_s=60,
+        acceleration_bras_deg_s2=60,
+        vitesse_axe4_deg_s=60,
+        acceleration_axe4_deg_s2=80,
     )
 
 
@@ -814,12 +814,12 @@ def stop() -> bool:
     depart = getposition()
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -460, 0),
-        vitesse_mm_s=10,
-        acceleration_mm_s2=30,
-        vitesse_bras_deg_s=10,
-        acceleration_bras_deg_s2=30,
-        vitesse_axe4_deg_s=30,
+        arrivee=(0, 0, -510, 0),
+        vitesse_mm_s=100,
+        acceleration_mm_s2=60,
+        vitesse_bras_deg_s=60,
+        acceleration_bras_deg_s2=60,
+        vitesse_axe4_deg_s=60,
         acceleration_axe4_deg_s2=50,
     )
     if not mouvement_effectue:

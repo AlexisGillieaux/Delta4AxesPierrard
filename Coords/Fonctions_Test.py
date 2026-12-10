@@ -119,12 +119,12 @@ def fat_precision_robot() -> None:
         mouvement_effectue = mouvementLineaire(
             depart=pose_depart,
             arrivee=point,
-            vitesse_mm_s=10,
-            acceleration_mm_s2=30,
-            vitesse_bras_deg_s=10,
-            acceleration_bras_deg_s2=30,
-            vitesse_axe4_deg_s=30,
-            acceleration_axe4_deg_s2=50,
+            vitesse_mm_s=100,
+            acceleration_mm_s2=60,
+            vitesse_bras_deg_s=60,
+            acceleration_bras_deg_s2=60,
+            vitesse_axe4_deg_s=60,
+            acceleration_axe4_deg_s2=80,
         )
         if not mouvement_effectue:
             raise RuntimeError(
