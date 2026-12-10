@@ -12,6 +12,7 @@ __all__ = [
     "fin_communication",
     "homing",
     "set_homing",
+    "getposition",
     "mouvementJoint",
     "mouvementLineaire",
     "ouvrirpince",
@@ -275,6 +276,67 @@ def set_homing(
     )
     print(f"Nouveau centre de homing défini : {pose}.")
     return resultat
+
+
+def getposition(
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> tuple[float, float, float, float]:
+    """Demande la position instantanée et retourne (x, y, z, 0.0) en attendant l'axe 4."""
+    if not isinstance(port, str) or not port.strip():
+        raise ValueError("Indiquez le port série UART, par exemple /dev/serial0.")
+    if isinstance(baudrate, bool) or not isinstance(baudrate, int) or baudrate <= 0:
+        raise ValueError("Le débit UART doit être un entier positif.")
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
+
+    try:
+        import serial
+    except ImportError as erreur:
+        raise RuntimeError(
+            "La lecture de position nécessite pyserial (py -m pip install pyserial)."
+        ) from erreur
+
+    try:
+        with serial.Serial(
+            port.strip(),
+            baudrate=baudrate,
+            timeout=timeout_s,
+            write_timeout=timeout_s,
+        ) as liaison:
+            liaison.reset_input_buffer()
+            liaison.write(b"GETPOSITION\n")
+            liaison.flush()
+            reponse = liaison.readline().decode("ascii", errors="replace").strip()
+    except serial.SerialException as erreur:
+        raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
+
+    if reponse.startswith("ERROR"):
+        raise RuntimeError(f"Le Teensy n'a pas pu lire la position : {reponse}")
+    elements = reponse.split()
+    if len(elements) != 4 or elements[0] != "POSITION":
+        if reponse:
+            raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
+        raise TimeoutError("Aucune position reçue du Teensy.")
+    try:
+        position = (
+            float(elements[1]),
+            float(elements[2]),
+            float(elements[3]),
+            0.0,
+        )
+    except ValueError as erreur:
+        raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
+    if not all(math.isfinite(valeur) for valeur in position):
+        raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
+
+    return position
 
 
 def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
