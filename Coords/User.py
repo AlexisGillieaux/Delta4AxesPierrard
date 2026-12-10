@@ -1,7 +1,9 @@
 
 import fonctionrasp
 from fonctionrasp import *
-set_homing(0, 0, -342.5, 0),
+# set_homing(0, 0, -342.5, 0),
+a=getposition()
+print(a)
 # envoie_matrice( [[0, 0, -300, 0, 10], [20, 10, -300, 0, 10]])
 # ouvrirpince()
 # fermerpince()
