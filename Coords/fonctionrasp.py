@@ -11,10 +11,20 @@ __all__ = [
     "envoie_matrice",
     "fin_communication",
     "homing",
+    "start",
+    "stop",
     "set_homing",
     "getposition",
     "mouvementJoint",
+    "mouvement_point_joint",
     "mouvementLineaire",
+    "mouvement_point_lineaire",
+    "mouvement_point_joint_x",
+    "mouvement_point_joint_y",
+    "mouvement_point_joint_z",
+    "mouvement_point_lineaire_x",
+    "mouvement_point_lineaire_y",
+    "mouvement_point_lineaire_z",
     "ouvrirpince",
     "fermerpince",
 ]
@@ -404,6 +414,21 @@ def mouvementJoint(
     return True
 
 
+def mouvement_point_joint(point: Iterable[float]) -> bool:
+    """Lit la position courante puis effectue un déplacement articulaire vers le point."""
+    a = getposition()
+    b = list(a)
+    return mouvementJoint(
+        depart=[b[0], b[1], b[2], b[3]],
+        arrivee=point,
+        vitesse_moteurs_deg_s=50,
+        acceleration_moteurs_deg_s2=30,
+        vitesse_axe4_deg_s=30,
+        dt_s=0.1,
+        acceleration_axe4_deg_s2=50,
+    )
+
+
 def mouvementLineaire(
     depart: Iterable[float],
     arrivee: Iterable[float],
@@ -451,6 +476,23 @@ def mouvementLineaire(
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="LINEAIRE")
     fin_communication(port, baudrate, timeout_s)
     return True
+
+
+def mouvement_point_lineaire(
+    point: Iterable[float],
+    vitesse_mm_s: float,
+) -> bool:
+    """Lit la position courante puis rejoint le point en mouvement linéaire."""
+    return mouvementLineaire(
+        depart=getposition(),
+        arrivee=point,
+        vitesse_mm_s=vitesse_mm_s,
+        acceleration_mm_s2=30,
+        vitesse_bras_deg_s=10,
+        acceleration_bras_deg_s2=30,
+        vitesse_axe4_deg_s=30,
+        acceleration_axe4_deg_s2=50,
+    )
 
 
 def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float) -> None:
@@ -641,3 +683,134 @@ def deplacement_complet_joint(
 
     print("Déplacement articulaire complet terminé.")
     return mouvement_effectue
+
+
+def _position_cible_relative(
+    n_mm: Real,
+    axe: int,
+) -> tuple[tuple[float, float, float, float], list[float]]:
+    if (
+        isinstance(n_mm, bool)
+        or not isinstance(n_mm, Real)
+        or not math.isfinite(n_mm)
+    ):
+        raise ValueError("Le déplacement doit être un nombre réel fini en millimètres.")
+
+    depart = getposition()
+    arrivee = list(depart)
+    arrivee[axe] += float(n_mm)
+    return depart, arrivee
+
+
+def _mouvement_relatif_joint(n_mm: Real, axe: int) -> bool:
+    depart, arrivee = _position_cible_relative(n_mm, axe)
+    return mouvementJoint(
+        depart=depart,
+        arrivee=arrivee,
+        vitesse_moteurs_deg_s=50,
+        acceleration_moteurs_deg_s2=30,
+        vitesse_axe4_deg_s=30,
+        acceleration_axe4_deg_s2=50,
+        dt_s=0.1,
+    )
+
+
+def mouvement_point_joint_x(n_mm: Real) -> bool:
+    """Déplace le robot de n_mm sur l'axe X en mouvement articulaire."""
+    return _mouvement_relatif_joint(n_mm, 0)
+
+
+def mouvement_point_joint_y(n_mm: Real) -> bool:
+    """Déplace le robot de n_mm sur l'axe Y en mouvement articulaire."""
+    return _mouvement_relatif_joint(n_mm, 1)
+
+
+def mouvement_point_joint_z(n_mm: Real) -> bool:
+    """Déplace le robot de n_mm sur l'axe Z en mouvement articulaire."""
+    return _mouvement_relatif_joint(n_mm, 2)
+
+
+def _mouvement_relatif_lineaire(
+    n_mm: Real,
+    axe: int,
+    vitesse_mm_s: Real,
+) -> bool:
+    if (
+        isinstance(vitesse_mm_s, bool)
+        or not isinstance(vitesse_mm_s, Real)
+        or not math.isfinite(vitesse_mm_s)
+        or vitesse_mm_s <= 0
+    ):
+        raise ValueError("La vitesse doit être un nombre réel positif et fini en mm/s.")
+
+    depart, arrivee = _position_cible_relative(n_mm, axe)
+    return mouvementLineaire(
+        depart=depart,
+        arrivee=arrivee,
+        vitesse_mm_s=float(vitesse_mm_s),
+        acceleration_mm_s2=30,
+        vitesse_bras_deg_s=10,
+        acceleration_bras_deg_s2=30,
+        vitesse_axe4_deg_s=30,
+        acceleration_axe4_deg_s2=50,
+    )
+
+
+def mouvement_point_lineaire_x(n_mm: Real, vitesse_mm_s: Real) -> bool:
+    """Déplace le robot de n_mm sur l'axe X en mouvement linéaire."""
+    return _mouvement_relatif_lineaire(n_mm, 0, vitesse_mm_s)
+
+
+def mouvement_point_lineaire_y(n_mm: Real, vitesse_mm_s: Real) -> bool:
+    """Déplace le robot de n_mm sur l'axe Y en mouvement linéaire."""
+    return _mouvement_relatif_lineaire(n_mm, 1, vitesse_mm_s)
+
+
+def mouvement_point_lineaire_z(n_mm: Real, vitesse_mm_s: Real) -> bool:
+    """Déplace le robot de n_mm sur l'axe Z en mouvement linéaire."""
+    return _mouvement_relatif_lineaire(n_mm, 2, vitesse_mm_s)
+
+
+def start() -> bool:
+    """Lance le homing du robot."""
+    return homing()
+
+
+def stop() -> bool:
+    """Fait le homing, rejoint la pose de repos et demande l'arrêt après ce mouvement.
+
+    Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
+    par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
+    fin du mouvement en cours.
+    """
+    if not homing():
+        return False
+
+    _envoyer_commande_teensy(
+        "WAIT_MOTION",
+        "MOTION_DONE",
+        "/dev/serial0",
+        115200,
+        120,
+    )
+    depart = getposition()
+    mouvement_effectue = mouvementLineaire(
+        depart=depart,
+        arrivee=(0, 0, -480, 0),
+        vitesse_mm_s=10,
+        acceleration_mm_s2=30,
+        vitesse_bras_deg_s=10,
+        acceleration_bras_deg_s2=30,
+        vitesse_axe4_deg_s=30,
+        acceleration_axe4_deg_s2=50,
+    )
+    if not mouvement_effectue:
+        return False
+
+    return _envoyer_commande_teensy(
+        "STOP_AFTER_MOVE",
+        "STOP_QUEUED",
+        "/dev/serial0",
+        115200,
+        2,
+    )

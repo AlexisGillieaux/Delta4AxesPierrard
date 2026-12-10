@@ -1,16 +1,35 @@
 
 import fonctionrasp
 from fonctionrasp import *
-# set_homing(0, 0, -342.5, 0),
-a=getposition()
-print(a)
+#homing()
 # envoie_matrice( [[0, 0, -300, 0, 10], [20, 10, -300, 0, 10]])
 # ouvrirpince()
 # fermerpince()
+#mouvement_point_joint([0,0,-350,0])
+# start()
+# mouvement_point_joint_x(100)
+# mouvement_point_joint_x(-100)
+# mouvement_point_joint_y(100)
+# mouvement_point_joint_y(-100)
+# mouvement_point_joint_z(100)
+#mouvement_point_joint_z(-100)
+# b=list(getposition())
 
+# mouvementLineaire(
+#     depart=[b[0], b[1], b[2], b[3]],
+#     arrivee=[200,0, -450, 0],
+#     vitesse_mm_s=150,
+#     acceleration_mm_s2=2500,
+#     vitesse_bras_deg_s=80,
+#     acceleration_bras_deg_s2=1000,
+#     vitesse_axe4_deg_s=120,
+#     acceleration_axe4_deg_s2=100,
+#     dt_s=0.01,
+#     port="/dev/serial0",
+# )
 # mouvementJoint(
-#     depart=[-100, 10, -342.5, 0],
-#     arrivee=[0, 0, -342.5, 0],
+#     depart=[b[0], b[1], b[2], b[3]],
+#     arrivee=[0, 0, -400, 0],
 #     vitesse_moteurs_deg_s=50,
 #     acceleration_moteurs_deg_s2=30,
 #     vitesse_axe4_deg_s=30,
@@ -19,6 +38,7 @@ print(a)
 #     acceleration_axe4_deg_s2=50,
     
 # )
+# homing()
 # mouvementJoint(
 #     depart=[0, 0, -342.5, 0],
 #     arrivee=[100, 0, -342.5, 0],
