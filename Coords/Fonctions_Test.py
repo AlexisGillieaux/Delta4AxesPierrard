@@ -1,25 +1,50 @@
 """Fonctions de test du robot delta."""
 
 from collections.abc import Iterable
+import math
 import random
 
 from fonctionrasp import (
     attendre_confirmation,
     deplacement_complet_lineaire,
     deplacement_complet_joint,
+    getposition,
     mouvementJoint,
     mouvementLineaire,
 )
 
+# Hauteur des tests (mm, repère de la base : z = 0 est l'axe des moteurs, hors de portée)
+Z_TEST = -350
+
+
+def _aller_a(pose: Iterable[float]) -> None:
+    """Amène le robot, d'où qu'il soit, à la pose de départ d'un test.
+
+    Le Teensy refuse un mouvement dont le départ n'est pas la position du robot.
+    """
+    pose = tuple(pose)
+    position = getposition()
+    if math.dist(position[:3], pose[:3]) < 1:
+        return
+    print(f"Déplacement vers le départ du test : {pose}.")
+    mouvementJoint(
+        depart=position,
+        arrivee=pose,
+        vitesse_moteurs_deg_s=20,          # l'allure du homing du Teensy
+        acceleration_moteurs_deg_s2=40,
+        vitesse_axe4_deg_s=30,
+        acceleration_axe4_deg_s2=50,
+    )
+
 
 def FAT_Répétabilité_Coins() -> None:
     """Teste huit déplacements vers les quatre points, avec pause à chaque point."""
-    pose_centre = (0, 0, 0, 0)
+    pose_centre = (0, 0, Z_TEST, 0)
     poses_cardinales = {
-        "Nord": (0, 25, 0, 0),
-        "Sud": (25, 25, 0, 0),
-        "Ouest": (0, -25, 0, 0),
-        "Est": (-25, -25, 0, 0),
+        "Nord": (0, 25, Z_TEST, 0),
+        "Sud": (25, 25, Z_TEST, 0),
+        "Ouest": (0, -25, Z_TEST, 0),
+        "Est": (-25, -25, Z_TEST, 0),
     }
     sequence = ("Nord", "Sud", "Est", "Ouest", "Est", "Sud", "Nord", "Ouest")
 
@@ -27,6 +52,7 @@ def FAT_Répétabilité_Coins() -> None:
         "Vérifiez le montage du pointeur et la zone de travail. "
         "Tapez yes pour lancer le test."
     )
+    _aller_a(pose_centre)
 
     for numero, direction in enumerate(sequence, start=1):
         point = poses_cardinales[direction]
@@ -73,9 +99,9 @@ Fat_Repetabilite_Coins = FAT_Répétabilité_Coins
 
 def fat_precision_robot() -> None:
     """Visite les mêmes dix points aléatoires en mouvement linéaire puis joint."""
-    pose_depart = (0, 0, 0, 0)
+    pose_depart = (0, 0, Z_TEST, 0)
     points = [
-        (random.uniform(-25, 25), random.uniform(-25, 25), 0, 0)
+        (random.uniform(-25, 25), random.uniform(-25, 25), Z_TEST, 0)
         for _ in range(10)
     ]
 
@@ -86,6 +112,7 @@ def fat_precision_robot() -> None:
         "Vérifiez les points, le montage du pointeur et la zone de travail. "
         "Tapez yes pour lancer le test."
     )
+    _aller_a(pose_depart)
 
     for numero, point in enumerate(points, start=1):
         print(f"Phase linéaire : déplacement vers le point {numero}/10.")
@@ -146,6 +173,7 @@ def fat_linear(
     pose_a = tuple(point_a)
     pose_b = tuple(point_b)
     pose_c = tuple(point_c)
+    _aller_a(pose_a)
     deplacement_complet_lineaire((pose_a, pose_b, pose_c, pose_a))
 
 def fat_joint(
@@ -157,4 +185,5 @@ def fat_joint(
     pose_a = tuple(point_a)
     pose_b = tuple(point_b)
     pose_c = tuple(point_c)
+    _aller_a(pose_a)
     deplacement_complet_joint((pose_a, pose_b, pose_c, pose_a))

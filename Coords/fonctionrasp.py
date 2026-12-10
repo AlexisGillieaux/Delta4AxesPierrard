@@ -610,7 +610,7 @@ def deplacement_complet_joint(
             raise ValueError(f"La pose {numero} doit contenir [x, y, z, rz].")
         valeurs = list(point)
         if len(valeurs) != 4 or any(
-            isinstance(valeur, bool) or not isinstance(valeur, int)
+            isinstance(valeur, bool) or not isinstance(valeur, Real)
             for valeur in valeurs
         ):
             raise ValueError(f"La pose {numero} doit contenir quatre nombres [x, y, z, rz].")
