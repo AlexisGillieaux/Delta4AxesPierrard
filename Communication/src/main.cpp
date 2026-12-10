@@ -37,6 +37,10 @@
  *   SET_HOMING x y z alpha -> HOMING_SET ou ERROR_SET_HOMING : nouvelle pose de homing, en mm dans
  *                            le repère de la base (alpha : axe 4, pas encore piloté, ignoré). Rien
  *                            ne bouge. Oubliée au redémarrage du Teensy (retour à HOMING_DEG).
+ *   GETPOSITION           -> POSITION x y z : position de la bride à cet instant (mm, repère de la
+ *                            base), calculée avec les positions lues dans les variateurs. Possible
+ *                            aussi pendant un mouvement ou hors couple. ERROR_GETPOSITION si un
+ *                            variateur ne répond pas.
  *   autre ligne           (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
  *
  * Commandes du PC seulement (moniteur série, majuscules ou minuscules) :
@@ -1202,25 +1206,51 @@ void afficherEtat()
     }
 }
 
-/* Angles des bras, pas des variateurs et position de la bride, sur une ligne du PC.
-   false si un variateur ne répond pas. */
-bool afficherPose()
+/* Position des bras à cet instant : pas des variateurs et angles (degrés). Lecture seule.
+   false si un variateur ne répond pas (raison dans erreurBus()). */
+bool lireBras(int32_t pos[NB_AXES], double angle[NB_AXES])
 {
     for (size_t a = 0; a < NB_AXES; a++) {
         if (pasParTour[a] <= 0 && !bus.lireImpulsionsParTour(ADRESSES[a], pasParTour[a])) {
             pasParTour[a] = 0;
-            journal("POS : lecture impossible (%s)", erreurBus());
             return false;
         }
     }
-    int32_t pos[NB_AXES];
     if (!bus.lirePositions(ADRESSES, NB_AXES, pos)) {
-        journal("POS : lecture impossible (%s)", erreurBus());
         return false;
     }
-    double angle[3], p[3];
     for (size_t a = 0; a < NB_AXES; a++) {
         angle[a] = angleDe(a, pos[a]);
+    }
+    return true;
+}
+
+/* GETPOSITION : position de la bride à cet instant, pour getposition() du Raspberry */
+void commandeGetPosition(Source source)
+{
+    char message[192];
+    int32_t pos[NB_AXES];
+    double angle[3], p[3];
+    if (!lireBras(pos, angle)) {
+        snprintf(message, sizeof(message), "ERROR_GETPOSITION : %s", erreurBus());
+    } else if (!directe(angle, p)) {
+        snprintf(message, sizeof(message), "ERROR_GETPOSITION (configuration impossible : %.2f %.2f %.2f deg)", angle[0],
+                 angle[1], angle[2]);
+    } else {
+        snprintf(message, sizeof(message), "POSITION %.3f %.3f %.3f", p[0], p[1], p[2]);
+    }
+    repondre(source, message);
+}
+
+/* Angles des bras, pas des variateurs et position de la bride, sur une ligne du PC.
+   false si un variateur ne répond pas. */
+bool afficherPose()
+{
+    int32_t pos[NB_AXES];
+    double angle[3], p[3];
+    if (!lireBras(pos, angle)) {
+        journal("POS : lecture impossible (%s)", erreurBus());
+        return false;
     }
     char bride[64];
     if (directe(angle, p)) {
@@ -1481,6 +1511,8 @@ void traiterLigne(Source source, char *texte)
     } else if ((source == Source::PC ? strncasecmp(texte, "SET_HOMING", 10) : strncmp(texte, "SET_HOMING", 10)) == 0
                && (texte[10] == ' ' || texte[10] == '\0')) {
         commandeSetHoming(source, texte + 10);
+    } else if (strcmp(texte, "GETPOSITION") == 0) {
+        commandeGetPosition(source);
     } else if (source == Source::PC && strcmp(texte, "?") == 0) {
         afficherEtat();
     } else if (source == Source::PC && strcasecmp(texte, "pos") == 0) {
