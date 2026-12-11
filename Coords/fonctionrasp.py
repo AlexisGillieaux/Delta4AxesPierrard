@@ -315,7 +315,9 @@ def set_homing(
         )
     pose = _verifier_limite_xy(pose, "la pose du centre de homing")
  
-    arguments = " ".join(format(valeur, ".15g") for valeur in pose)
+    # Le Teensy reçoit l'angle du moteur 4 (θ4), comme dans les matrices
+    theta4 = float(trajectoires4Axes.tf.axe4_inverse(pose[3]))
+    arguments = " ".join(format(valeur, ".15g") for valeur in (*pose[:3], theta4))
     resultat = _envoyer_commande_teensy(
         f"SET_HOMING {arguments}",
         "HOMING_SET",
@@ -334,7 +336,8 @@ def getposition(
     repere: str | None = None,
 ) -> tuple[float, float, float, float]:
     """Demande la position instantanée et retourne (x, y, z, rz).
- 
+
+    Le Teensy répond POSITION x y z θ4 ; rz est calculé depuis θ4 (axe4_direct).
     repere : "robot", "utilisateur", ou None pour le repère actif (voir utiliser_repere).
     """
     user_frame = _repere_choisi(repere, port, baudrate, timeout_s)
@@ -382,12 +385,19 @@ def getposition(
  
 def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
     elements = reponse.split()
-    if not elements:
+    if len(elements) != 5 or elements[0] != "POSITION":
+        if reponse:
+            raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
         raise TimeoutError("Aucune position reçue du Teensy.")
     if elements[0] != "POSITION" or len(elements) not in (4, 5):
         raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
     try:
-        valeurs = tuple(float(element) for element in elements[1:])
+        position = (
+            float(elements[1]),
+            float(elements[2]),
+            float(elements[3]),
+            float(trajectoires4Axes.tf.axe4_direct(float(elements[4]))),
+        )
     except ValueError as erreur:
         raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
     if not all(math.isfinite(valeur) for valeur in valeurs):
@@ -716,6 +726,8 @@ def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float)
  
     # Le robot doit être arrivé : les mouvements rendent la main dès leur lancement
     attendre_fin_mouvement()
+    # Le robot doit être arrivé : les mouvements rendent la main dès leur lancement
+    attendre_fin_mouvement()
     if not protocole_raspberry_teensy(port, 115200, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
  
@@ -981,7 +993,7 @@ def stop() -> bool:
     Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
     par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
     fin du mouvement en cours. Le Teensy refuse de couper si le plateau s'arrête
-    au-dessus de z = -450 (ARRET_Z_MAX_MM dans main.cpp).
+    au-dessus de z = -390 (ARRET_Z_MAX_MM dans main.cpp).
     """
     protocole_raspberry_teensy()  # erreur si déjà arrêté : homing() remettrait les moteurs en marche
     if not homing():
@@ -992,6 +1004,7 @@ def stop() -> bool:
     mouvement_effectue = mouvementLineaire(
         depart=depart,
         arrivee=(0, 0, -395, 0),
+        
         vitesse_mm_s=100,
         acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,

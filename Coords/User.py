@@ -39,6 +39,8 @@ stop()
 
 # )
 # stop()
+# )
+# stop()
 # mouvementJoint(
 #     depart=[0, 0, -400, 0],
 #     arrivee=[100, 200, -450, 0],

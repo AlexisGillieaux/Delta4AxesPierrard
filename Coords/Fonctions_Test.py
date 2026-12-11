@@ -78,6 +78,7 @@ def _aller_a(
     """
     pose = tuple(pose)
     attendre_fin_mouvement()  # sinon getposition() lit une position en plein mouvement
+    attendre_fin_mouvement()  # sinon getposition() lit une position en plein mouvement
     position = getposition(repere=repere)
     if math.dist(position[:3], pose[:3]) < 1:
         return position
