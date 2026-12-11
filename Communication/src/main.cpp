@@ -137,7 +137,8 @@ constexpr uint32_t UNITES_DUREE_MS = 1000;     // trajectoire d'au moins 1 s qui
 constexpr double UNITES_EXCURSION_DEG = 1.0;    // de 1° : angles reçus en degrés au lieu de centièmes
 constexpr int32_t TOLERANCE_JOINT_PAS = 3;      // JOINT : un point peut dépasser de 3 pas (0,1°) l'intervalle
                                                 // départ-arrivée de son axe (arrondis des angles reçus)
-constexpr double ECART_LIGNE_MAX_MM = 15.0;      // ligne refusée si la bride s'écarte de plus de 15 mm du
+constexpr double ECART_LIGNE_MAX_MM = 15.0;      // ligne ACCEPTÉE quand même, avec un avertissement dans le
+                                                // journal du PC, si la bride s'écarte de plus de 15 mm du
                                                 // chemin demandé : le variateur n'accepte que des tr/min
                                                 // ENTIERS (1 tr/min = 6°/s), chaque moteur est un peu en
                                                 // avance ou en retard ; si les 3 le sont de la même façon
@@ -1264,7 +1265,7 @@ double ecartLigneMm(const A6RSMouvement &m, double *finMs = nullptr)
     return ecart;
 }
 
-/* Journal du PC, ligne refusée : quels bras devraient tourner sous 1 tr/min (le minimum du
+/* Journal du PC, ligne imprécise : quels bras devraient tourner sous 1 tr/min (le minimum du
    variateur) et finissent donc trop tôt. Typique : un bras qui bouge à peine pendant la ligne. */
 void journalBrasLents(const A6RSMouvement &m)
 {
@@ -1435,17 +1436,14 @@ void accepterMatrice(Source source)
         }
         if (rx.type == TypeMouvement::LINEAIRE) {
             const double ecartMm = ecartLigneMm(m, &finModeleMs);
-            if (ecartMm > ECART_LIGNE_MAX_MM) {
-                snprintf(message, sizeof(message),
-                         "ERROR_LIGNE_IMPRECISE (la bride s'ecarterait de %.1f mm > %.1f du chemin : bras trop lents "
-                         "pour les tr/min entiers du variateur, augmenter la vitesse ou faire un mouvement JOINT)",
-                         ecartMm, ECART_LIGNE_MAX_MM);
-                journalBrasLents(m);
-                repondre(source, message);
-                return;
-            }
             journal("   Ligne%s : bride a %.2f mm au plus du chemin ; fin prevue a %.0f ms (%.0f demandees)",
                     bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
+            if (ecartMm > ECART_LIGNE_MAX_MM) {
+                /* Plus refusée (demande de l'équipe) : seulement signalée sur le PC */
+                journal("   ATTENTION : ligne imprecise (%.1f mm > %.1f) : bras trop lents pour les tr/min entiers du "
+                        "variateur. Faite quand meme.", ecartMm, ECART_LIGNE_MAX_MM);
+                journalBrasLents(m);
+            }
         }
     }
     if (mv.axe4.bouge) {
