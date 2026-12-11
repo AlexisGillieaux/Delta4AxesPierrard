@@ -4,7 +4,7 @@ from trajectoires4Axes import *
 from collections.abc import Iterable
 import math
 from numbers import Integral, Real
-
+ 
 __all__ = [
     "protocole_raspberry_teensy",
     "protocole_rasperry_teensy",
@@ -32,8 +32,8 @@ __all__ = [
     "ouvrirpince",
     "fermerpince",
 ]
-
-
+ 
+ 
 def protocole_raspberry_teensy(
     port: str = "/dev/serial0",
     baudrate: int = 115200,
@@ -46,14 +46,14 @@ def protocole_raspberry_teensy(
         raise ValueError("Le débit UART doit être un entier positif.")
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
         raise ValueError("Le délai d'attente doit être positif.")
-
+ 
     try:
         import serial
     except ImportError as erreur:
         raise RuntimeError(
             "Le protocole UART nécessite pyserial (py -m pip install pyserial)."
         ) from erreur
-
+ 
     try:
         with serial.Serial(
             port.strip(),
@@ -64,7 +64,7 @@ def protocole_raspberry_teensy(
             liaison.reset_input_buffer()
             liaison.write(b"PING\n")
             liaison.flush()
-
+ 
             reponse = liaison.readline().decode("ascii", errors="replace").strip()
             if reponse == "OK PRET POUR COMMUNICATION":
                 print("OK - Raspberry Pi prêt pour communiquer avec le Teensy.")
@@ -74,11 +74,11 @@ def protocole_raspberry_teensy(
             raise TimeoutError("Aucune réponse du Teensy. Vérifiez le câblage UART.")
     except serial.SerialException as erreur:
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
-
-
+ 
+ 
 protocole_rasperry_teensy = protocole_raspberry_teensy
-
-
+ 
+ 
 def envoie_matrice(
     matrice: Iterable[Iterable[int]],
     port: str = "/dev/serial0",
@@ -100,7 +100,7 @@ def envoie_matrice(
     points = list(matrice)
     if not 1 <= len(points) <= 9999:
         raise ValueError("La matrice doit contenir de 1 à 9999 points.")
-
+ 
     lignes = []
     for numero, point in enumerate(points, start=1):
         if isinstance(point, (str, bytes)) or not isinstance(point, Iterable):
@@ -116,14 +116,14 @@ def envoie_matrice(
         if valeurs[4] <= 0:
             raise ValueError(f"La durée du point {numero} doit être positive.")
         lignes.append(" ".join(str(int(valeur)) for valeur in valeurs))
-
+ 
     try:
         import serial
     except ImportError as erreur:
         raise RuntimeError(
             "L'envoi UART nécessite pyserial (py -m pip install pyserial)."
         ) from erreur
-
+ 
     prefixe_type = f"TYPE {type_mouvement}\n" if type_mouvement else ""
     trame = prefixe_type + "START_MATRIX\n" + "\n".join(lignes) + "\nEND_MATRIX\n"
     # Une longue matrice met plus de timeout_s à partir (10 bits par octet sur la liaison)
@@ -138,7 +138,7 @@ def envoie_matrice(
             liaison.reset_input_buffer()
             liaison.write(trame.encode("ascii"))
             liaison.flush()
-
+ 
             reponse = liaison.readline().decode("ascii", errors="replace").strip()
             if reponse == "MATRIX_DONE":
                 print(f"Matrice envoyée : {len(lignes)} points.")
@@ -150,8 +150,8 @@ def envoie_matrice(
             raise TimeoutError("Aucune confirmation du Teensy après l'envoi de la matrice.")
     except serial.SerialException as erreur:
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
-
-
+ 
+ 
 def fin_communication(
     port: str = "/dev/serial0",
     baudrate: int = 115200,
@@ -164,7 +164,7 @@ def fin_communication(
         raise ValueError("Le débit UART doit être un entier positif.")
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
         raise ValueError("Le délai d'attente doit être positif.")
-
+ 
     try:
         import serial
     except ImportError as erreur:
@@ -172,7 +172,7 @@ def fin_communication(
             "La fermeture de la communication nécessite pyserial "
             "(py -m pip install pyserial)."
         ) from erreur
-
+ 
     try:
         with serial.Serial(
             port.strip(),
@@ -183,7 +183,7 @@ def fin_communication(
             liaison.reset_input_buffer()
             liaison.write(b"STOP\n")
             liaison.flush()
-
+ 
             reponse = liaison.readline().decode("ascii", errors="replace").strip()
             if reponse == "STOPPED":
                 print("Communication terminée, le Teensy a confirmé STOP.")
@@ -195,8 +195,8 @@ def fin_communication(
         raise
     except serial.SerialException as erreur:
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
-
-
+ 
+ 
 def _interroger_teensy(
     commande: str,
     port: str,
@@ -215,14 +215,14 @@ def _interroger_teensy(
         or timeout_s <= 0
     ):
         raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
-
+ 
     try:
         import serial
     except ImportError as erreur:
         raise RuntimeError(
             "La commande nécessite pyserial (py -m pip install pyserial)."
         ) from erreur
-
+ 
     try:
         with serial.Serial(
             port.strip(),
@@ -236,14 +236,18 @@ def _interroger_teensy(
             reponse = liaison.readline().decode("ascii", errors="replace").strip()
     except serial.SerialException as erreur:
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
-
+ 
     if reponse.startswith("ERROR"):
         raise RuntimeError(f"Le Teensy a refusé la commande : {reponse}")
     if not reponse:
         raise TimeoutError(f"Aucune confirmation du Teensy pour la commande {commande}.")
     return reponse
-
-
+ 
+ 
+ 
+ 
+ 
+ 
 def _envoyer_commande_teensy(
     commande: str,
     reponse_attendue: str,
@@ -255,15 +259,15 @@ def _envoyer_commande_teensy(
     if reponse != reponse_attendue:
         raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
     return True
-
-
+ 
+ 
 def homing(
     port: str = "/dev/serial0",
     baudrate: int = 115200,
     timeout_s: float = 10,
 ) -> bool:
     """Demande au Teensy de calculer et lancer le mouvement de homing.
-
+ 
     Après stop(), le Teensy remet d'abord les moteurs sous couple : environ 2 s.
     """
     resultat = _envoyer_commande_teensy(
@@ -271,21 +275,21 @@ def homing(
     )
     print("Homing lancé par le Teensy.")
     return resultat
-
-
+ 
+ 
 def attendre_fin_mouvement(
     timeout_s: float = 120,
 ) -> bool:
     """Attend que le robot ait fini tous ses mouvements, même ceux d'un autre programme.
-
+ 
     Le Teensy répond MOTION_DONE à WAIT_MOTION dès que le robot est arrivé. RuntimeError si
     un mouvement a échoué, TimeoutError si rien n'est fini après timeout_s.
     """
     return _envoyer_commande_teensy(
         "WAIT_MOTION", "MOTION_DONE", "/dev/serial0", 115200, timeout_s
     )
-
-
+ 
+ 
 def set_homing(
     x_mm: Real,
     y_mm: Real,
@@ -296,7 +300,7 @@ def set_homing(
     timeout_s: float = 2,
 ) -> bool:
     """Envoie [x, y, z, alpha] au Teensy, qui doit répondre ``HOMING_SET``.
-
+ 
     Toujours dans le repère robot, même si le repère utilisateur est actif.
     """
     pose = (x_mm, y_mm, z_mm, alpha_deg)
@@ -309,9 +313,8 @@ def set_homing(
         raise ValueError(
             "La coordonnée z du centre de homing doit être comprise entre -500 et -300 mm."
         )
-    if pose[0] ** 2 + pose[1] ** 2 >= 250**2:
-        raise ValueError("Le centre de homing doit vérifier x² + y² < 250² mm².")
-
+    pose = _verifier_limite_xy(pose, "la pose du centre de homing")
+ 
     arguments = " ".join(format(valeur, ".15g") for valeur in pose)
     resultat = _envoyer_commande_teensy(
         f"SET_HOMING {arguments}",
@@ -322,16 +325,16 @@ def set_homing(
     )
     print(f"Nouveau centre de homing défini : {pose}.")
     return resultat
-
-
+ 
+ 
 def getposition(
     port: str = "/dev/serial0",
     baudrate: int = 115200,
     timeout_s: float = 2,
     repere: str | None = None,
 ) -> tuple[float, float, float, float]:
-    """Demande la position instantanée et retourne (x, y, z, 0.0) en attendant l'axe 4.
-
+    """Demande la position instantanée et retourne (x, y, z, rz).
+ 
     repere : "robot", "utilisateur", ou None pour le repère actif (voir utiliser_repere).
     """
     user_frame = _repere_choisi(repere, port, baudrate, timeout_s)
@@ -346,14 +349,14 @@ def getposition(
         or timeout_s <= 0
     ):
         raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
-
+ 
     try:
         import serial
     except ImportError as erreur:
         raise RuntimeError(
             "La lecture de position nécessite pyserial (py -m pip install pyserial)."
         ) from erreur
-
+ 
     try:
         with serial.Serial(
             port.strip(),
@@ -367,29 +370,31 @@ def getposition(
             reponse = liaison.readline().decode("ascii", errors="replace").strip()
     except serial.SerialException as erreur:
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
-
+ 
     if reponse.startswith("ERROR"):
         raise RuntimeError(f"Le Teensy n'a pas pu lire la position : {reponse}")
-    elements = reponse.split()
-    if len(elements) != 4 or elements[0] != "POSITION":
-        if reponse:
-            raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
-        raise TimeoutError("Aucune position reçue du Teensy.")
-    try:
-        position = (
-            float(elements[1]),
-            float(elements[2]),
-            float(elements[3]),
-            0.0,
-        )
-    except ValueError as erreur:
-        raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
-    if not all(math.isfinite(valeur) for valeur in position):
-        raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
-
+    position = _decoder_position(reponse)
+ 
     if user_frame is None:
         return position
     return tuple(float(v) for v in trajectoires4Axes.tf.poses4_base_to_user(position, user_frame))
+ 
+ 
+def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
+    elements = reponse.split()
+    if not elements:
+        raise TimeoutError("Aucune position reçue du Teensy.")
+    if elements[0] != "POSITION" or len(elements) not in (4, 5):
+        raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
+    try:
+        valeurs = tuple(float(element) for element in elements[1:])
+    except ValueError as erreur:
+        raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
+    if not all(math.isfinite(valeur) for valeur in valeurs):
+        raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
+    if len(valeurs) == 3:
+        return valeurs[0], valeurs[1], valeurs[2], 0.0
+    return valeurs
 
 
 # ---------------------------------------------------------------------------
@@ -400,8 +405,8 @@ def getposition(
 # C'est le Teensy qui garde le repère et qui sait lequel est actif : les programmes suivants les
 # retrouvent, jusqu'au redémarrage du Teensy (repère robot). La conversion se fait ici.
 # ---------------------------------------------------------------------------
-
-
+ 
+ 
 def _lire_repere(port: str, baudrate: int, timeout_s: float) -> tuple[str, list[float] | None]:
     """Demande au Teensy le repère actif et la pose [x, y, z, rz] du repère utilisateur (ou None)."""
     reponse = _interroger_teensy("GET_FRAME", port, baudrate, timeout_s)
@@ -418,8 +423,8 @@ def _lire_repere(port: str, baudrate: int, timeout_s: float) -> tuple[str, list[
         # Surtout pas de retour silencieux au repère robot : le robot irait ailleurs
         raise RuntimeError(f"Repère invalide reçu du Teensy : {reponse}") from erreur
     return actif, pose
-
-
+ 
+ 
 def _repere_choisi(repere: str | None, port: str, baudrate: int, timeout_s: float):
     """Le repère utilisateur à appliquer (RigidTransform), ou None pour le repère robot."""
     if repere not in (None, "robot", "utilisateur"):
@@ -432,8 +437,8 @@ def _repere_choisi(repere: str | None, port: str, baudrate: int, timeout_s: floa
     if pose is None:
         raise RuntimeError("Aucun repère utilisateur : le créer avec creer_repere_utilisateur().")
     return trajectoires4Axes.tf.user_frame_from_pose(pose)
-
-
+ 
+ 
 def _vers_repere_robot(
     depart: Iterable[float],
     arrivee: Iterable[float],
@@ -453,12 +458,12 @@ def _vers_repere_robot(
             f"soit {_texte_xyz(arrivee)} dans le repère robot."
         )
     return _verifier_limite_xy(depart, "le départ"), _verifier_limite_xy(arrivee, "l'arrivée")
-
-
+ 
+ 
 def _texte_xyz(pose: Iterable[float]) -> str:
     return "(" + ", ".join(f"{valeur:.1f}" for valeur in tuple(pose)[:3]) + ")"
-
-
+ 
+ 
 def creer_repere_utilisateur(
     origine: Iterable[float],
     point_x: Iterable[float],
@@ -467,7 +472,7 @@ def creer_repere_utilisateur(
     timeout_s: float = 2,
 ) -> bool:
     """Crée le repère utilisateur à partir de 2 points, sans aucun mouvement du robot.
-
+ 
     origine : origine du repère ; point_x : un point sur son axe X, côté positif (seule sa
     direction compte, pas sa distance ni sa hauteur). Ce sont des positions [x, y, z] dans le
     repère ROBOT. Le Teensy garde ce repère : les mouvements suivants l'utilisent, même dans un
@@ -484,8 +489,8 @@ def creer_repere_utilisateur(
         f"robot, axe X tourné de {rz:.1f}° par rapport à celui du robot."
     )
     return True
-
-
+ 
+ 
 def utiliser_repere(
     repere: str,
     port: str = "/dev/serial0",
@@ -493,7 +498,7 @@ def utiliser_repere(
     timeout_s: float = 2,
 ) -> bool:
     """Choisit le repère des prochains mouvements et de getposition() : "robot" ou "utilisateur".
-
+ 
     Le Teensy garde ce choix, même pour un autre programme.
     """
     noms = {"robot": "ROBOT", "utilisateur": "USER"}
@@ -502,8 +507,8 @@ def utiliser_repere(
     _envoyer_commande_teensy(f"USE_FRAME {noms[repere]}", "FRAME_USED", port, baudrate, timeout_s)
     print(f"Repère actif : {repere}.")
     return True
-
-
+ 
+ 
 def repere_actif(
     port: str = "/dev/serial0",
     baudrate: int = 115200,
@@ -511,8 +516,8 @@ def repere_actif(
 ) -> str:
     """Demande au Teensy le repère actif : "robot" ou "utilisateur"."""
     return _lire_repere(port, baudrate, timeout_s)[0]
-
-
+ 
+ 
 def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
     try:
         valeurs = tuple(float(valeur) for valeur in point)
@@ -520,18 +525,42 @@ def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
         raise ValueError(f"{nom} doit contenir au moins deux coordonnées.") from erreur
     if len(valeurs) < 2:
         raise ValueError(f"{nom} doit contenir au moins deux coordonnées.")
-
+ 
     x, y = valeurs[:2]
     if not (
         math.isfinite(x)
         and math.isfinite(y)
-        and x**2 + y**2 < 250**2
+        and x**2 + y**2 <= 250**2
     ):
         raise ValueError(
-            f"Les deux premières coordonnées de {nom} doivent vérifier x² + y² < 250² mm² "
+            f"Les deux premières coordonnées de {nom} doivent vérifier x² + y² <= 250² mm² "
             f"dans le repère robot (reçu x = {x:.1f}, y = {y:.1f})."
         )
     return valeurs
+ 
+ 
+def _verifier_vitesse_mm_s(vitesse_mm_s: Real) -> float:
+    if (
+        isinstance(vitesse_mm_s, bool)
+        or not isinstance(vitesse_mm_s, Real)
+        or not math.isfinite(vitesse_mm_s)
+        or not 1 <= vitesse_mm_s <= 250
+    ):
+        raise ValueError("La vitesse linéaire doit être comprise entre 1 et 250 mm/s.")
+    return float(vitesse_mm_s)
+
+
+def _verifier_acceleration_mm_s2(acceleration_mm_s2: Real) -> float:
+    if (
+        isinstance(acceleration_mm_s2, bool)
+        or not isinstance(acceleration_mm_s2, Real)
+        or not math.isfinite(acceleration_mm_s2)
+        or not 1 <= acceleration_mm_s2 <= 1000
+    ):
+        raise ValueError(
+            "L'accélération linéaire doit être comprise entre 1 et 1000 mm/s²."
+        )
+    return float(acceleration_mm_s2)
 
 
 def mouvementJoint(
@@ -548,16 +577,16 @@ def mouvementJoint(
     repere: str | None = None,
 ) -> bool:
     """Calcule puis transmet une trajectoire articulaire au Teensy.
-
+ 
     depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None.
     """
     depart, arrivee = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s)
-
+ 
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
-
+ 
     from trajectoires4Axes import jointmotangles_trapezoidal
-
+ 
     trajectoire, duree_s = jointmotangles_trapezoidal(
         depart,
         arrivee,
@@ -567,11 +596,11 @@ def mouvementJoint(
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
     )
-
+ 
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
         return False
-
+ 
     pas_ms = max(1, round(duree_s * 1000 / (len(trajectoire) - 1)))
     matrice = [
         [round(float(angle*100)) for angle in point] + [pas_ms]
@@ -580,8 +609,8 @@ def mouvementJoint(
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="JOINT")
     fin_communication(port, baudrate, timeout_s)
     return True
-
-
+ 
+ 
 def mouvement_point_joint(point: Iterable[float]) -> bool:
     """Lit la position courante puis effectue un déplacement articulaire vers le point."""
     attendre_fin_mouvement()
@@ -590,14 +619,14 @@ def mouvement_point_joint(point: Iterable[float]) -> bool:
     return mouvementJoint(
         depart=[b[0], b[1], b[2], b[3]],
         arrivee=point,
-        vitesse_moteurs_deg_s=50,
-        acceleration_moteurs_deg_s2=30,
-        vitesse_axe4_deg_s=30,
+        vitesse_moteurs_deg_s=60,
+        acceleration_moteurs_deg_s2=60,
+        vitesse_axe4_deg_s=60,
         dt_s=0.1,
-        acceleration_axe4_deg_s2=50,
+        acceleration_axe4_deg_s2=80,
     )
-
-
+ 
+ 
 def mouvementLineaire(
     depart: Iterable[float],
     arrivee: Iterable[float],
@@ -614,16 +643,18 @@ def mouvementLineaire(
     repere: str | None = None,
 ) -> bool:
     """Calcule puis transmet une trajectoire linéaire du TCP au Teensy.
-
+ 
     depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None.
     """
+    vitesse_mm_s = _verifier_vitesse_mm_s(vitesse_mm_s)
+    acceleration_mm_s2 = _verifier_acceleration_mm_s2(acceleration_mm_s2)
     depart, arrivee = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s)
-
+ 
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
-
+ 
     from trajectoires4Axes import cartesian_trapezoidal_trajectory
-
+ 
     trajectoire, duree_s = cartesian_trapezoidal_trajectory(
         depart,
         arrivee,
@@ -635,11 +666,11 @@ def mouvementLineaire(
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
     )
-
+ 
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
         return False
-
+ 
     pas_ms = max(1, round(duree_s * 1000 / (len(trajectoire) - 1)))
     matrice = [
         [round(float(angle*100)) for angle in point] + [pas_ms]
@@ -648,11 +679,11 @@ def mouvementLineaire(
     envoie_matrice(matrice, port, baudrate, timeout_s, type_mouvement="LINEAIRE")
     fin_communication(port, baudrate, timeout_s)
     return True
-
-
+ 
+ 
 def mouvement_point_lineaire(
     point: Iterable[float],
-    vitesse_mm_s: float,
+    vitesse_mm_s: float = 100,
 ) -> bool:
     """Lit la position courante puis rejoint le point en mouvement linéaire."""
     attendre_fin_mouvement()
@@ -664,10 +695,10 @@ def mouvement_point_lineaire(
         vitesse_bras_deg_s=60,
         acceleration_bras_deg_s2=60,
         vitesse_axe4_deg_s=60,
-        acceleration_axe4_deg_s2=60,
+        acceleration_axe4_deg_s2=80,
     )
-
-
+ 
+ 
 def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float) -> None:
     if not isinstance(port, str) or not port.strip():
         raise ValueError("Indiquez le port UART du Teensy, par exemple /dev/serial0.")
@@ -682,17 +713,19 @@ def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float)
         or timeout_s <= 0
     ):
         raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
-
+ 
+    # Le robot doit être arrivé : les mouvements rendent la main dès leur lancement
+    attendre_fin_mouvement()
     if not protocole_raspberry_teensy(port, 115200, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
-
+ 
     try:
         import serial
     except ImportError as erreur:
         raise RuntimeError(
             "La commande de pince nécessite pyserial (py -m pip install pyserial)."
         ) from erreur
-
+ 
     commande = f"{action} {pourcentage}\n"
     reponse_attendue = f"OK {action} {pourcentage}"
     try:
@@ -705,7 +738,7 @@ def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float)
             liaison.reset_input_buffer()
             liaison.write(commande.encode("ascii"))
             liaison.flush()
-
+ 
             reponse = liaison.readline().decode("ascii", errors="replace").strip()
             if reponse != reponse_attendue:
                 if reponse.startswith("ERROR "):
@@ -721,10 +754,10 @@ def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float)
         raise RuntimeError(f"Impossible d'utiliser le port série {port} : {erreur}") from erreur
     finally:
         fin_communication(port, 115200, timeout_s)
-
+ 
     print(f"Commande {action.lower()} confirmée par le Teensy ({pourcentage} %).")
-
-
+ 
+ 
 def ouvrirpince(
     port: str = "/dev/serial0",
     pourcentage: int = 100,
@@ -732,8 +765,8 @@ def ouvrirpince(
 ) -> None:
     """Vérifie la liaison, demande OPEN et termine la communication."""
     _commander_pince(port, "OPEN", pourcentage, timeout_s)
-
-
+ 
+ 
 def fermerpince(
     port: str = "/dev/serial0",
     pourcentage: int = 100,
@@ -741,21 +774,21 @@ def fermerpince(
 ) -> None:
     """Vérifie la liaison, demande CLOSE et termine la communication."""
     _commander_pince(port, "CLOSE", pourcentage, timeout_s)
-    
+   
 def attendre_confirmation(message: str = "Confirmez-vous cette action ?") -> None:
     """Bloque la suite du programme jusqu'à une confirmation explicite ``yes``."""
     if not isinstance(message, str) or not message.strip():
         raise ValueError("Le message de confirmation doit être une chaîne non vide.")
-
+ 
     reponse = input(f"{message} Tapez 'yes' pour continuer : ")
     if reponse.strip().casefold() != "yes":
         raise RuntimeError("Action annulée : la confirmation explicite 'yes' est requise.")
-    
+   
 def deplacement_complet_lineaire(
     matrice_points: Iterable[Iterable[float]],
 ) -> bool:
     """Suit une matrice de poses [x, y, z, rz] par segments linéaires.
-
+ 
     La première ligne est la pose de départ déjà atteinte par le robot; chaque
     ligne suivante est une cible. Aucun dialogue ni confirmation utilisateur
     n'est demandé.
@@ -764,7 +797,7 @@ def deplacement_complet_lineaire(
         matrice_points, Iterable
     ):
         raise ValueError("La matrice doit contenir au moins deux poses.")
-
+ 
     poses = []
     for numero, point in enumerate(matrice_points, start=1):
         if isinstance(point, (str, bytes)) or not isinstance(point, Iterable):
@@ -779,10 +812,10 @@ def deplacement_complet_lineaire(
         if not all(math.isfinite(valeur) for valeur in pose):
             raise ValueError(f"Les coordonnées de la pose {numero} doivent être finies.")
         poses.append(pose)
-
+ 
     if len(poses) < 2:
         raise ValueError("La matrice doit contenir au moins deux poses.")
-
+ 
     mouvement_effectue = False
     for numero, (depart, arrivee) in enumerate(zip(poses, poses[1:]), start=1):
         if depart == arrivee:
@@ -791,25 +824,25 @@ def deplacement_complet_lineaire(
         resultat = mouvementLineaire(
             depart=depart,
             arrivee=arrivee,
-            vitesse_mm_s=10,
-            acceleration_mm_s2=30,
-            vitesse_bras_deg_s=10,
-            acceleration_bras_deg_s2=30,
-            vitesse_axe4_deg_s=30,
-            acceleration_axe4_deg_s2=50,
+            vitesse_mm_s=100,
+            acceleration_mm_s2=60,
+            vitesse_bras_deg_s=60,
+            acceleration_bras_deg_s2=60,
+            vitesse_axe4_deg_s=60,
+            acceleration_axe4_deg_s2=80,
         )
         if not resultat:
             raise RuntimeError(f"Le segment linéaire {numero} n'a pas été effectué.")
         mouvement_effectue = True
-
+ 
     print("Déplacement linéaire complet terminé.")
     return mouvement_effectue
-
+ 
 def deplacement_complet_joint(
     matrice_points: Iterable[Iterable[float]],
 ) -> bool:
     """Suit une matrice de poses [x, y, z, rz] par segments articulaires.
-
+ 
     La première ligne est la pose de départ déjà atteinte par le robot; chaque
     ligne suivante est une cible. Aucun dialogue ni confirmation utilisateur
     n'est demandé.
@@ -818,7 +851,7 @@ def deplacement_complet_joint(
         matrice_points, Iterable
     ):
         raise ValueError("La matrice doit contenir au moins deux poses.")
-
+ 
     poses = []
     for numero, point in enumerate(matrice_points, start=1):
         if isinstance(point, (str, bytes)) or not isinstance(point, Iterable):
@@ -833,10 +866,10 @@ def deplacement_complet_joint(
         if not all(math.isfinite(valeur) for valeur in pose):
             raise ValueError(f"Les coordonnées de la pose {numero} doivent être finies.")
         poses.append(pose)
-
+ 
     if len(poses) < 2:
         raise ValueError("La matrice doit contenir au moins deux poses.")
-
+ 
     mouvement_effectue = False
     for numero, (depart, arrivee) in enumerate(zip(poses, poses[1:]), start=1):
         if depart == arrivee:
@@ -845,19 +878,18 @@ def deplacement_complet_joint(
         resultat = mouvementJoint(
             depart=depart,
             arrivee=arrivee,
-            vitesse_moteurs_deg_s=10,
-            acceleration_moteurs_deg_s2=30,
-            vitesse_axe4_deg_s=30,
-            acceleration_axe4_deg_s2=50,
+            vitesse_moteurs_deg_s=60,
+            acceleration_moteurs_deg_s2=60,
+            vitesse_axe4_deg_s=60,
+            acceleration_axe4_deg_s2=80,
         )
         if not resultat:
             raise RuntimeError(f"Le segment joint {numero} n'a pas été effectué.")
         mouvement_effectue = True
-
+ 
     print("Déplacement articulaire complet terminé.")
     return mouvement_effectue
-
-
+ 
 def _position_cible_relative(
     n_mm: Real,
     axe: int,
@@ -868,91 +900,84 @@ def _position_cible_relative(
         or not math.isfinite(n_mm)
     ):
         raise ValueError("Le déplacement doit être un nombre réel fini en millimètres.")
-
+ 
     attendre_fin_mouvement()
     depart = getposition()
     arrivee = list(depart)
     arrivee[axe] += float(n_mm)
     return depart, arrivee
-
-
+ 
+ 
 def _mouvement_relatif_joint(n_mm: Real, axe: int) -> bool:
     depart, arrivee = _position_cible_relative(n_mm, axe)
     return mouvementJoint(
         depart=depart,
         arrivee=arrivee,
-        vitesse_moteurs_deg_s=50,
-        acceleration_moteurs_deg_s2=30,
-        vitesse_axe4_deg_s=30,
-        acceleration_axe4_deg_s2=50,
+        vitesse_moteurs_deg_s=60,
+        acceleration_moteurs_deg_s2=60,
+        vitesse_axe4_deg_s=60,
+        acceleration_axe4_deg_s2=80,
         dt_s=0.1,
     )
-
-
+ 
+ 
 def mouvement_point_joint_x(n_mm: Real) -> bool:
     """Déplace le robot de n_mm sur l'axe X en mouvement articulaire."""
     return _mouvement_relatif_joint(n_mm, 0)
-
-
+ 
+ 
 def mouvement_point_joint_y(n_mm: Real) -> bool:
     """Déplace le robot de n_mm sur l'axe Y en mouvement articulaire."""
     return _mouvement_relatif_joint(n_mm, 1)
-
-
+ 
+ 
 def mouvement_point_joint_z(n_mm: Real) -> bool:
     """Déplace le robot de n_mm sur l'axe Z en mouvement articulaire."""
     return _mouvement_relatif_joint(n_mm, 2)
-
-
+ 
+ 
 def _mouvement_relatif_lineaire(
     n_mm: Real,
     axe: int,
     vitesse_mm_s: Real,
 ) -> bool:
-    if (
-        isinstance(vitesse_mm_s, bool)
-        or not isinstance(vitesse_mm_s, Real)
-        or not math.isfinite(vitesse_mm_s)
-        or vitesse_mm_s <= 0
-    ):
-        raise ValueError("La vitesse doit être un nombre réel positif et fini en mm/s.")
-
+    vitesse_mm_s = _verifier_vitesse_mm_s(vitesse_mm_s)
     depart, arrivee = _position_cible_relative(n_mm, axe)
     return mouvementLineaire(
         depart=depart,
         arrivee=arrivee,
         vitesse_mm_s=float(vitesse_mm_s),
-        acceleration_mm_s2=300,
+        acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,
         acceleration_bras_deg_s2=60,
         vitesse_axe4_deg_s=60,
         acceleration_axe4_deg_s2=80,
     )
-
-
-def mouvement_point_lineaire_x(n_mm: Real, vitesse_mm_s: Real) -> bool:
+ 
+ 
+def mouvement_point_lineaire_x(n_mm: Real, vitesse_mm_s: Real = 100) -> bool:
     """Déplace le robot de n_mm sur l'axe X en mouvement linéaire."""
     return _mouvement_relatif_lineaire(n_mm, 0, vitesse_mm_s)
-
-
-def mouvement_point_lineaire_y(n_mm: Real, vitesse_mm_s: Real) -> bool:
+ 
+ 
+def mouvement_point_lineaire_y(n_mm: Real, vitesse_mm_s: Real = 100) -> bool:
     """Déplace le robot de n_mm sur l'axe Y en mouvement linéaire."""
     return _mouvement_relatif_lineaire(n_mm, 1, vitesse_mm_s)
-
-
-def mouvement_point_lineaire_z(n_mm: Real, vitesse_mm_s: Real) -> bool:
+ 
+ 
+def mouvement_point_lineaire_z(n_mm: Real, vitesse_mm_s: Real = 100) -> bool:
     """Déplace le robot de n_mm sur l'axe Z en mouvement linéaire."""
     return _mouvement_relatif_lineaire(n_mm, 2, vitesse_mm_s)
-
-
+ 
+ 
 def start() -> bool:
     """Remet les moteurs sous couple si stop() les a coupés, puis lance le homing du robot."""
     return homing()
-
-
+ 
+ 
 def stop() -> bool:
     """Fait le homing, rejoint la pose de repos et demande l'arrêt après ce mouvement.
-
+ 
     Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
     par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
     fin du mouvement en cours. Le Teensy refuse de couper si le plateau s'arrête
@@ -961,23 +986,23 @@ def stop() -> bool:
     protocole_raspberry_teensy()  # erreur si déjà arrêté : homing() remettrait les moteurs en marche
     if not homing():
         return False
-
+ 
     attendre_fin_mouvement()
     depart = getposition(repere="robot")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -510, 0),
+        arrivee=(0, 0, -395, 0),
         vitesse_mm_s=100,
         acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,
         acceleration_bras_deg_s2=60,
         vitesse_axe4_deg_s=60,
-        acceleration_axe4_deg_s2=50,
+        acceleration_axe4_deg_s2=80,
         repere="robot",
     )
     if not mouvement_effectue:
         return False
-
+ 
     return _envoyer_commande_teensy(
         "STOP_AFTER_MOVE",
         "STOP_QUEUED",
@@ -985,3 +1010,5 @@ def stop() -> bool:
         115200,
         2,
     )
+ 
+ 

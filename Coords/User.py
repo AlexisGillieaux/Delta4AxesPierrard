@@ -6,32 +6,38 @@ from fonctionrasp import *
 # ouvrirpince()
 # fermerpince()
 #mouvement_point_joint([0,0,-350,0])
-start()
-homing()
-mouvement_point_joint_x(100)
-mouvement_point_joint_x(-100)
-mouvement_point_joint_y(100)
-mouvement_point_joint_y(-100)
-mouvement_point_lineaire_x(100,100)
-mouvement_point_lineaire_x(-100,100)
-mouvement_point_lineaire_y(100,100)
-mouvement_point_lineaire_y(-100,100)
-
-mouvement_point_lineaire([100, 100, -300, 0], vitesse_mm_s=100)
-homing()
-mouvementJoint(
-    depart=[0, 0, -283, 0],
-    arrivee=[100, 0, -342.5, 0],
-    vitesse_moteurs_deg_s=50,
-    acceleration_moteurs_deg_s2=30,
-    vitesse_axe4_deg_s=30,
-    dt_s=0.1,
-    port="/dev/serial0",
-    acceleration_axe4_deg_s2=50,
+# start()
+#homing()
+# mouvement_point_joint_x(100)
+# mouvement_point_joint_x(-100)
+# mouvement_point_joint_y(100)
+# mouvement_point_joint_y(-100)
+# mouvement_point_lineaire_x(100,100)
+# mouvement_point_lineaire_x(-100,100)
+# mouvement_point_lineaire_y(100,100)
+# mouvement_point_lineaire_y(-100,100)
+# start()
+# ouvrirpince()
+# mouvement_point_lineaire_z(-60,100)
+# mouvement_point_joint_x(100)
+fermerpince()
+# mouvement_point_lineaire_z(60,100)
+# ouvrirpince()
+# mouvement_point_lineaire([0, 0, -300, -40], vitesse_mm_s=100)
+# homing()
+# mouvementJoint(
+#     depart=[0, 0, -283, 0],
+#     arrivee=[100, 0, -342.5, 0],
+#     vitesse_moteurs_deg_s=50,
+#     acceleration_moteurs_deg_s2=30,
+#     vitesse_axe4_deg_s=30,
+#     dt_s=0.1,
+#     port="/dev/serial0",
+#     acceleration_axe4_deg_s2=50,
     
 
-)
-stop()
+# )
+# stop()
 # mouvementJoint(
 #     depart=[0, 0, -400, 0],
 #     arrivee=[100, 200, -450, 0],
