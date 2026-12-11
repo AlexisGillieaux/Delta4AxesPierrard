@@ -578,10 +578,10 @@ def _verifier_limite_z(z_mm: float, nom: str) -> float:
 
 
 def _verifier_limite_theta4(theta4_deg: float, nom: str) -> float:
-    if not math.isfinite(theta4_deg) or not _THETA4_MIN_DEG <= theta4_deg <= _THETA4_MAX_DEG:
+    if not math.isfinite(theta4_deg) or not _AXE4_MIN_DEG <= theta4_deg <= _AXE4_MAX_DEG:
         raise ValueError(
-            f"La rotation θ4 de {nom} doit être comprise entre {_THETA4_MIN_DEG:g} et "
-            f"{_THETA4_MAX_DEG:g}° (câble de la pince) ; reçu {theta4_deg:.2f}°."
+            f"La rotation θ4 de {nom} doit être comprise entre {_AXE4_MIN_DEG:g} et "
+            f"{_AXE4_MAX_DEG:g}° (câble de la pince) ; reçu {theta4_deg:.2f}°."
         )
     return theta4_deg
 
