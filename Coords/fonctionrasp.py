@@ -4,7 +4,7 @@ from trajectoires4Axes import *
 from collections.abc import Iterable
 import math
 from numbers import Integral, Real
- 
+
 __all__ = [
     "protocole_raspberry_teensy",
     "protocole_rasperry_teensy",

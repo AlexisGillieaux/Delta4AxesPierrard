@@ -20,6 +20,5 @@ class DecoderPositionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Réponse inattendue"):
             _decoder_position("POSITION 0.000 -282.843")
 
-
 if __name__ == "__main__":
     unittest.main()

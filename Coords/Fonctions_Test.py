@@ -444,13 +444,13 @@ def FAT_Soulever_Charge() -> None:
     fermerpince()
     pose_depart = getposition(repere="robot")
     pose_levee = (
-        pose_depart[0],
-        pose_depart[1],
-        pose_depart[2] + 125,
-        pose_depart[3],
+        pose_saisie[0],
+        pose_saisie[1],
+        pose_saisie[2] + 125,
+        pose_saisie[3],
     )
     if not mouvementJoint(
-        depart=pose_depart,
+        depart=pose_saisie,
         arrivee=pose_levee,
         vitesse_moteurs_deg_s=60,
         acceleration_moteurs_deg_s2=60,
