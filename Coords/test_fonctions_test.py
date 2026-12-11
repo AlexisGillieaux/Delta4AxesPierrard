@@ -23,5 +23,18 @@ class AllerATests(unittest.TestCase):
         self.assertEqual(mouvement.call_args.kwargs["depart"], position_initiale)
 
 
+class ZoneTests(unittest.TestCase):
+    def test_preflight_rejects_pose_outside_z_limits(self) -> None:
+        for z in (-490.1, -299.9):
+            with self.subTest(z=z), self.assertRaisesRegex(ValueError, "z ="):
+                tests._verifier_zone(((0, 0, z, 0),), repere="robot")
+
+    def test_preflight_accepts_inclusive_z_limits(self) -> None:
+        self.assertEqual(
+            tests._verifier_zone(((0, 0, -490, 0), (0, 0, -300, 0)), repere="robot"),
+            [(0.0, 0.0, -490.0, 0.0), (0.0, 0.0, -300.0, 0.0)],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

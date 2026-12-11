@@ -11,6 +11,8 @@ import random
 import trajectoires4Axes
 from fonctionrasp import *
 from fonctionrasp import (
+    _Z_MAX_MM,
+    _Z_MIN_MM,
     _repere_choisi,  # aucune fonction publique ne donne le repère utilisateur gardé par le Teensy
     _verifier_acceleration_mm_s2,
     _verifier_limite_xy,
@@ -24,9 +26,8 @@ from fonctionrasp import (
 # qui l'utilisent restent dans le repère robot, même si un repère utilisateur est actif.
 Z_TEST = -350
  
-# Zone d'action des tests : disque de 250 mm de rayon autour du point x = 0, y = 0 du repère robot.
-# Même limite que fonctionrasp.py (x² + y² <= 250²), mais vérifiée pour TOUS les points du test
-# avant le premier mouvement : un test ne s'arrête plus au milieu à cause d'un point hors zone.
+# Zone d'action des tests : disque XY de 250 mm et z entre -490 et -300 mm dans le repère robot.
+# Ces limites sont vérifiées pour TOUS les points du test avant le premier mouvement.
 RAYON_ZONE_MM = 250
  
  
@@ -60,10 +61,17 @@ def _verifier_zone(
         try:
             _verifier_limite_xy(pose_robot, f"la pose {numero}")
         except ValueError as erreur:
+            z = float(pose_robot[2])
+            if not _Z_MIN_MM <= z <= _Z_MAX_MM:
+                raise ValueError(
+                    f"La pose {numero} {pose} est hors de la zone d'action : "
+                    f"z = {z:.1f} mm, la limite est comprise entre "
+                    f"{_Z_MIN_MM:g} et {_Z_MAX_MM:g} mm. Aucun mouvement n'a été lancé."
+                ) from erreur
             raise ValueError(
                 f"La pose {numero} {pose} est hors de la zone d'action : elle est à "
                 f"{math.hypot(x, y):.1f} mm du point (0, 0) du repère robot, "
-                f"la limite est {RAYON_ZONE_MM} mm inclus. Aucun mouvement n'a été lancé."
+                f"la limite XY est {RAYON_ZONE_MM} mm inclus. Aucun mouvement n'a été lancé."
             ) from erreur
     return resultat
  
@@ -420,7 +428,7 @@ def FAT_Précision_Pince() -> None:
 
 
 def FAT_Soulever_Charge() -> None:
-    """Saisit le cube à la pose définie puis le lève de 125 mm."""
+    """Saisit le cube puis le lève jusqu'à 125 mm sans dépasser z = -300 mm."""
     pose_saisie = (0, 0, -400, 0)
     attendre_confirmation(
         "Placez le cube à la pose de saisie (0, 0, -400, 0) dans le repère robot. "
@@ -444,14 +452,20 @@ def FAT_Soulever_Charge() -> None:
 
     fermerpince()
     pose_depart = getposition(repere="robot")
+    hauteur_levee = min(125.0, _Z_MAX_MM - pose_depart[2])
+    if hauteur_levee <= 0:
+        raise ValueError(
+            "Impossible de lever la charge tout en restant dans la zone z "
+            f"comprise entre {_Z_MIN_MM:g} et {_Z_MAX_MM:g} mm."
+        )
     pose_levee = (
-        pose_saisie[0],
-        pose_saisie[1],
-        pose_saisie[2] + 125,
-        pose_saisie[3],
+        pose_depart[0],
+        pose_depart[1],
+        pose_depart[2] + hauteur_levee,
+        pose_depart[3],
     )
     if not mouvementJoint(
-        depart=pose_saisie,
+        depart=pose_depart,
         arrivee=pose_levee,
         vitesse_moteurs_deg_s=60,
         acceleration_moteurs_deg_s2=60,
@@ -459,9 +473,9 @@ def FAT_Soulever_Charge() -> None:
         acceleration_axe4_deg_s2=80,
         repere="robot",
     ):
-        raise RuntimeError("Le levage du cube de 125 mm a échoué.")
+        raise RuntimeError("Le levage de la charge a échoué.")
     attendre_fin_mouvement()
-    print("Levage terminé : le cube a été soulevé de 125 mm.")
+    print(f"Levage terminé : {hauteur_levee:g} mm.")
 
 
 def fat_precision_robot() -> None:

@@ -5,6 +5,9 @@ from collections.abc import Iterable
 import math
 from numbers import Integral, Real
 
+_Z_MIN_MM = -490.0
+_Z_MAX_MM = -300.0
+
 __all__ = [
     "protocole_raspberry_teensy",
     "protocole_rasperry_teensy",
@@ -116,6 +119,8 @@ def envoie_matrice(
         if valeurs[4] <= 0:
             raise ValueError(f"La durée du point {numero} doit être positive.")
         lignes.append(" ".join(str(int(valeur)) for valeur in valeurs))
+
+    _verifier_matrice_action(points)
  
     try:
         import serial
@@ -301,7 +306,8 @@ def set_homing(
 ) -> bool:
     """Envoie [x, y, z, alpha] au Teensy, qui doit répondre ``HOMING_SET``.
  
-    Toujours dans le repère robot, même si le repère utilisateur est actif.
+    z doit rester dans la zone d'action [-490, -300] mm. Toujours dans le repère robot,
+    même si le repère utilisateur est actif.
     """
     pose = (x_mm, y_mm, z_mm, alpha_deg)
     if any(isinstance(valeur, bool) or not isinstance(valeur, Real) for valeur in pose):
@@ -309,10 +315,7 @@ def set_homing(
     pose = tuple(float(valeur) for valeur in pose)
     if not all(math.isfinite(valeur) for valeur in pose):
         raise ValueError("Les quatre valeurs de la pose de homing doivent être finies.")
-    if not -500 <= pose[2] <= -300:
-        raise ValueError(
-            "La coordonnée z du centre de homing doit être comprise entre -500 et -300 mm."
-        )
+    _verifier_limite_z(pose[2], "la coordonnée z du centre de homing")
     pose = _verifier_limite_xy(pose, "la pose du centre de homing")
  
     # Le Teensy reçoit l'angle du moteur 4 (θ4), comme dans les matrices
@@ -532,9 +535,9 @@ def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
     try:
         valeurs = tuple(float(valeur) for valeur in point)
     except (TypeError, ValueError, OverflowError) as erreur:
-        raise ValueError(f"{nom} doit contenir au moins deux coordonnées.") from erreur
-    if len(valeurs) < 2:
-        raise ValueError(f"{nom} doit contenir au moins deux coordonnées.")
+        raise ValueError(f"{nom} doit contenir les coordonnées x, y et z.") from erreur
+    if len(valeurs) < 3:
+        raise ValueError(f"{nom} doit contenir les coordonnées x, y et z.")
  
     x, y = valeurs[:2]
     if not (
@@ -546,9 +549,31 @@ def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
             f"Les deux premières coordonnées de {nom} doivent vérifier x² + y² <= 250² mm² "
             f"dans le repère robot (reçu x = {x:.1f}, y = {y:.1f})."
         )
+    _verifier_limite_z(valeurs[2], nom)
     return valeurs
  
  
+def _verifier_limite_z(z_mm: float, nom: str) -> float:
+    if not math.isfinite(z_mm) or not _Z_MIN_MM <= z_mm <= _Z_MAX_MM:
+        raise ValueError(
+            f"La coordonnée z de {nom} doit être comprise entre "
+            f"{_Z_MIN_MM:g} et {_Z_MAX_MM:g} mm."
+        )
+    return z_mm
+
+
+def _verifier_matrice_action(points: Iterable[Iterable[int]]) -> None:
+    angles = [[valeur / 100 for valeur in point[:4]] for point in points]
+    poses = trajectoires4Axes.DeltaForward4(angles)
+    for numero, pose in enumerate(poses, start=1):
+        try:
+            _verifier_limite_xy(pose, f"le point {numero} de la matrice")
+        except ValueError as erreur:
+            raise ValueError(
+                f"Le point {numero} de la matrice sort de la zone d'action : {erreur}"
+            ) from erreur
+
+
 def _verifier_vitesse_mm_s(vitesse_mm_s: Real) -> float:
     if (
         isinstance(vitesse_mm_s, bool)
