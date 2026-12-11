@@ -28,7 +28,10 @@
  *                         LINEAIRE : le chemin est suivi (16 segments).
  *   STOP                  -> STOPPED : FIN DE COMMUNICATION seulement (fonctionrasp.py l'envoie
  *                            juste après MATRIX_DONE) : le robot CONTINUE son mouvement
- *   OPEN n | CLOSE n      -> OK OPEN n | OK CLOSE n (pince : voir commanderPince)
+ *   OPEN n | CLOSE n      -> OK OPEN n | OK CLOSE n quand la pince a fini (1,5 s au plus), ERROR ...
+ *                            sinon. OPEN n : ouverte à n % (100 = grande ouverte) ; CLOSE n : fermée à
+ *                            n % (100 = fermée). La fermeture serre avec une force limitée (mode 5 du
+ *                            servo) : elle s'arrête sur la pièce et la tient. Voir RÉGLAGES, PINCE.
  *   HOMING                -> MATRIX_DONE ou ERROR_... : mouvement JOINT vers la pose de homing
  *                            (HOMING_DEG = 0 0 0, bras horizontaux, ou celle de SET_HOMING). Le
  *                            Teensy fabrique lui-même la liste de points, qui passe par les mêmes
@@ -95,6 +98,7 @@
 
 #include <Arduino.h>
 #include <A6RS.h>
+#include <Dynamixel.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -105,9 +109,9 @@
 /* ============================ RÉGLAGES ============================ */
 
 /* Axes 1 à 3 = bras, variateurs A6-RS (bus RS485, bibliothèque A6RS). Le 4e axe (rotation
-   du plateau) et la pince sont des servos DYNAMIXEL XC330-M181-T : autre bus (TTL demi-duplex),
-   autre protocole (Dynamixel 2.0), 4096 pas par tour. Ils ne sont pas encore pilotés : la 4e
-   colonne de la matrice (θ4) est ignorée, et OPEN/CLOSE ne bougent rien. */
+   du plateau) et la pince sont des servos DYNAMIXEL XC330-M181-T, chacun sur son bus TTL
+   (protocole 2.0, 4096 pas par tour). La pince est pilotée (voir PINCE plus bas) ; le 4e axe
+   pas encore : la 4e colonne de la matrice (θ4) est ignorée. */
 constexpr size_t NB_AXES = 3;
 const uint8_t ADRESSES[NB_AXES] = {1, 2, 3};                     // C0A.00 de chaque variateur
 const int32_t ZERO_PAS[NB_AXES] = {5000, 5000, 5000};            // position à θ = 0 (bras horizontal)
@@ -148,6 +152,21 @@ constexpr double HOMING_VITESSE_DEG_S = 20.0;   // 20°/s = 3,3 tr/min
 constexpr double HOMING_ACCEL_DEG_S2 = 40.0;
 constexpr double HOMING_DUREE_MIN_S = 0.5;
 constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
+
+/* PINCE : servo DYNAMIXEL XC330 sur Serial7 (RX7 broche 28, TX7 broche 29), sens du bus par la
+   broche OE 30 (SN74LVC2G241). Réglages d'usine du servo : ID 1, 57600 bauds. Mode 5 (position avec
+   courant limité) : il ferme avec FORCE_PINCE_POURCENT de son courant maximum, s'arrête sur la pièce
+   et la serre. Le pourcentage de OPEN / CLOSE suit OuverturePince.cpp : position entre les
+   deux angles ci-dessous. */
+constexpr uint8_t PINCE_OE = 30;
+constexpr uint32_t PINCE_DEBIT = 57600;
+constexpr double ANGLE_PINCE_OUVERTE_DEG = NAN; // À MESURER avec test_dynamixel (a, +, -) : grande
+constexpr double ANGLE_PINCE_FERMEE_DEG = NAN;  // ouverte, et fermée SANS pièce. NAN : OPEN/CLOSE refusés
+constexpr double FORCE_PINCE_POURCENT = 70.0;   // force de serrage (100 % : risque de chauffe)
+constexpr uint32_t VITESSE_PINCE = 100;         // x 0,229 tr/min = 137°/s
+constexpr uint32_t ACCELERATION_PINCE = 50;     // x 214,6 tr/min²
+constexpr uint32_t PINCE_IMMOBILE_MS = 200;     // arrêtée avant sa consigne : elle serre la pièce
+constexpr uint32_t PINCE_DUREE_MAX_MS = 1500;   // la réponse part avant les 2 s d'attente du Raspberry
 
 /* STOP_AFTER_MOVE : pas de coupure du couple si le plateau s'arrête plus haut (il tomberait).
    stop() de fonctionrasp.py coupe à z = -460 */
@@ -249,6 +268,21 @@ bool repereConnu = false;                       // SET_FRAME reçu depuis le dé
 bool repereUtilisateurActif = false;            // false : repère robot
 
 double homingDeg[NB_AXES] = {HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2]};   // pose visée par HOMING
+
+Dynamixel pinceDxl(Serial7, PINCE_OE);
+struct EtatPince {
+    bool prete = false;                         // trouvée et réglée (mode 5, force, vitesse)
+    char raison[96] = "pas encore cherchee";
+    bool enCours = false;                       // mouvement lancé par OPEN / CLOSE
+    bool fermeture = false;
+    bool attendReponse = false;                 // OK ou ERROR à envoyer à la fin
+    Source source = Source::RASPBERRY;
+    char reponse[32] = "";                      // OK OPEN n / OK CLOSE n
+    uint32_t cible = 0;                         // pas
+    uint32_t debutMs = 0, immobileMs = 0, dernierControleMs = 0;
+    int32_t derniere = 0;
+};
+EtatPince pince;
 
 bool affichageContinu = false;                  // commande live du PC
 uint32_t periodeLiveMs = PERIODE_LIVE_MS;
@@ -1270,12 +1304,126 @@ void commandeGetFrame(Source source)
 
 /* ------------------------- Pince ------------------------- */
 
-/* La pince est un servo Dynamixel XC330 (bus TTL, protocole 2.0) : pas encore piloté, rien ne bouge */
-bool commanderPince(bool ouvrir, long pourcentage)
+/* Trouve la pince et la règle : mode 5, force, vitesse, puis couple (en tenant sa position). Le mode
+   ne se change que couple coupé : une pince déjà sous couple dans un autre mode n'est pas touchée
+   (elle lâcherait sa pièce). */
+bool preparerPince()
 {
-    journal("   Pince : %s %ld %% (servo Dynamixel pas encore pilote : rien ne bouge)", ouvrir ? "OPEN" : "CLOSE",
-            pourcentage);
+    uint16_t modele;
+    uint32_t mode, couple, limite, position;
+    if (!pinceDxl.ping(modele) || !pinceDxl.lire(DXL::MODE, 1, mode) || !pinceDxl.lire(DXL::COUPLE, 1, couple)
+        || !pinceDxl.lire(DXL::LIMITE_COURANT, 2, limite)) {
+        snprintf(pince.raison, sizeof(pince.raison), "%s", pinceDxl.erreur());
+        return pince.prete = false;
+    }
+    if (mode != 5 && couple) {
+        snprintf(pince.raison, sizeof(pince.raison), "sous couple en mode %lu : couper son couple (test_dynamixel : off)",
+                 (unsigned long)mode);
+        return pince.prete = false;
+    }
+    const uint32_t courant = (uint32_t)lround(limite * FORCE_PINCE_POURCENT / 100.0);
+    if ((mode != 5 && !pinceDxl.ecrire(DXL::MODE, 1, 5)) || !pinceDxl.ecrire(DXL::COURANT_MAX, 2, courant)
+        || !pinceDxl.ecrire(DXL::VITESSE, 4, VITESSE_PINCE) || !pinceDxl.ecrire(DXL::ACCELERATION, 4, ACCELERATION_PINCE)
+        || (!couple && !(pinceDxl.lire(DXL::POSITION, 4, position) && pinceDxl.ecrire(DXL::CONSIGNE, 4, position)
+                         && pinceDxl.ecrire(DXL::COUPLE, 1, 1)))) {
+        snprintf(pince.raison, sizeof(pince.raison), "%s", pinceDxl.erreur());
+        return pince.prete = false;
+    }
+    pince.raison[0] = '\0';
+    journal("Pince prete : ID %u, modele %u, force %.0f %% (%lu sur %lu)", pinceDxl.id, modele, FORCE_PINCE_POURCENT,
+            (unsigned long)courant, (unsigned long)limite);
+    return pince.prete = true;
+}
+
+/* Lance OPEN / CLOSE. false : rien n'est lancé, la raison est dans message */
+bool commanderPince(bool ouvrir, long pourcentage, char *message, size_t taille)
+{
+    const char *action = ouvrir ? "OPEN" : "CLOSE";
+    uint32_t erreurMateriel = 0, couple = 0, position = 0;
+    if (isnan(ANGLE_PINCE_OUVERTE_DEG) || isnan(ANGLE_PINCE_FERMEE_DEG)) {
+        snprintf(message, taille, "ERROR %s : ANGLES DE LA PINCE A MESURER (ANGLE_PINCE_... dans main.cpp)", action);
+        return false;
+    }
+    if (!pince.prete && !preparerPince()) {
+        snprintf(message, taille, "ERROR %s : PINCE : %s", action, pince.raison);
+        return false;
+    }
+    if (!pinceDxl.lire(DXL::ERREUR_MATERIEL, 1, erreurMateriel) || !pinceDxl.lire(DXL::COUPLE, 1, couple)) {
+        pince.prete = false;
+        snprintf(message, taille, "ERROR %s : PINCE : %s", action, pinceDxl.erreur());
+        return false;
+    }
+    if (erreurMateriel) {
+        snprintf(message, taille, "ERROR %s : PINCE EN ERREUR MATERIELLE %lu (32 surcharge, 4 chaleur) : la redemarrer",
+                 action, (unsigned long)erreurMateriel);
+        return false;
+    }
+    /* Position entre les deux angles, comme OuverturePince.cpp : 0 = fermée, 1 = ouverte */
+    const double ouverture = ouvrir ? pourcentage / 100.0 : 1.0 - pourcentage / 100.0;
+    const double angle = ANGLE_PINCE_FERMEE_DEG + ouverture * (ANGLE_PINCE_OUVERTE_DEG - ANGLE_PINCE_FERMEE_DEG);
+    pince.cible = (uint32_t)constrain(lround(angle * 4096.0 / 360.0), 0L, 4095L);
+    if ((!couple && !(pinceDxl.lire(DXL::POSITION, 4, position) && pinceDxl.ecrire(DXL::CONSIGNE, 4, position)
+                      && pinceDxl.ecrire(DXL::COUPLE, 1, 1)))
+        || !pinceDxl.ecrire(DXL::CONSIGNE, 4, pince.cible)) {
+        pince.prete = false;
+        snprintf(message, taille, "ERROR %s : PINCE : %s", action, pinceDxl.erreur());
+        return false;
+    }
+    if (pince.enCours && pince.attendReponse) {
+        journal("   Pince : commande precedente remplacee (sa reponse ne sera pas envoyee)");
+    }
+    pince.enCours = true;
+    pince.fermeture = !ouvrir;
+    pince.debutMs = pince.immobileMs = pince.dernierControleMs = millis();
+    pince.derniere = INT32_MAX;
+    journal("   Pince : %s %ld %% -> %.1f deg", action, pourcentage, angle);
     return true;
+}
+
+/* Pendant un OPEN / CLOSE : arrivée, ou arrêt sur la pièce, puis la réponse au demandeur */
+void suivrePince()
+{
+    if (!pince.enCours || millis() - pince.dernierControleMs < 20) {
+        return;
+    }
+    pince.dernierControleMs = millis();
+    const char *action = pince.fermeture ? "CLOSE" : "OPEN";
+    char message[160] = "";
+    uint32_t bouge = 0, position = 0, erreurMateriel = 0;
+    if (!pinceDxl.lire(DXL::EN_MOUVEMENT, 1, bouge) || !pinceDxl.lire(DXL::POSITION, 4, position)) {
+        pince.prete = false;
+        snprintf(message, sizeof(message), "ERROR %s : PINCE : %s", action, pinceDxl.erreur());
+    } else {
+        if (abs((int32_t)position - pince.derniere) > 2) {
+            pince.derniere = (int32_t)position;
+            pince.immobileMs = millis();
+        }
+        const bool bloquee = bouge && millis() - pince.immobileMs > PINCE_IMMOBILE_MS;
+        const double deg = (int32_t)position * 360.0 / 4096.0;
+        if (bouge && !bloquee && millis() - pince.debutMs < PINCE_DUREE_MAX_MS) {
+            return;                             // encore en route
+        }
+        if (pinceDxl.lire(DXL::ERREUR_MATERIEL, 1, erreurMateriel) && erreurMateriel) {
+            snprintf(message, sizeof(message), "ERROR %s : PINCE EN ERREUR MATERIELLE %lu (32 surcharge, 4 chaleur)", action,
+                     (unsigned long)erreurMateriel);
+        } else if (bloquee && pince.fermeture) {
+            journal("   Pince : piece serree a %.1f deg (consigne %.1f deg)", deg, pince.cible * 360.0 / 4096.0);
+        } else if (bloquee) {
+            snprintf(message, sizeof(message), "ERROR OPEN : PINCE BLOQUEE A %.1f DEG (consigne %.1f)", deg,
+                     pince.cible * 360.0 / 4096.0);
+        } else if (bouge) {
+            snprintf(message, sizeof(message), "ERROR %s : PINCE PAS ARRIVEE EN %.1f S", action, PINCE_DUREE_MAX_MS / 1000.0);
+        } else {
+            journal("   Pince : %s fini a %.1f deg en %lu ms", action, deg, (unsigned long)(millis() - pince.debutMs));
+        }
+    }
+    pince.enCours = false;
+    if (pince.attendReponse) {
+        pince.attendReponse = false;
+        repondre(pince.source, message[0] ? message : pince.reponse);
+    } else if (message[0]) {
+        journal("   %s", message);
+    }
 }
 
 void commandePince(Source source, const char *texte)
@@ -1289,13 +1437,15 @@ void commandePince(Source source, const char *texte)
     while (*fin == ' ') {
         fin++;
     }
-    char reponse[64];
+    char reponse[160];
     if (fin == nombre || *fin != '\0' || errno == ERANGE || pourcentage < 0 || pourcentage > 100) {
         snprintf(reponse, sizeof(reponse), "ERROR %s : POURCENTAGE ENTRE 0 ET 100 ATTENDU", action);
-    } else if (!commanderPince(ouvrir, pourcentage)) {
-        snprintf(reponse, sizeof(reponse), "ERROR %s : PINCE EN ERREUR", action);
-    } else {
-        snprintf(reponse, sizeof(reponse), "OK %s %ld", action, pourcentage);
+    } else if (commanderPince(ouvrir, pourcentage, reponse, sizeof(reponse))) {
+        /* Réponse à la fin du mouvement (suivrePince) : le Raspberry sait que la pièce est prise */
+        pince.attendReponse = true;
+        pince.source = source;
+        snprintf(pince.reponse, sizeof(pince.reponse), "OK %s %ld", action, pourcentage);
+        return;
     }
     repondre(source, reponse);
 }
@@ -1317,6 +1467,13 @@ void afficherEtat()
                 repereUtilisateur[2], repereUtilisateur[3]);
     } else {
         journal("   Repere actif : ROBOT (pas de repere utilisateur)");
+    }
+    uint32_t pincePos = 0, pinceTemp = 0;
+    if (pince.prete && pinceDxl.lire(DXL::POSITION, 4, pincePos) && pinceDxl.lire(DXL::TEMPERATURE, 1, pinceTemp)) {
+        journal("   Pince : prete, a %.1f deg, %lu C%s", (int32_t)pincePos * 360.0 / 4096.0, (unsigned long)pinceTemp,
+                isnan(ANGLE_PINCE_OUVERTE_DEG) || isnan(ANGLE_PINCE_FERMEE_DEG) ? " (angles a mesurer dans main.cpp)" : "");
+    } else {
+        journal("   Pince : pas prete (%s)", pince.prete ? pinceDxl.erreur() : pince.raison);
     }
     int32_t pos[4];
     if (pasParTour[0] > 0 && bus.lirePositions(ADRESSES, NB_AXES, pos)) {
@@ -1678,6 +1835,10 @@ void traiterLigne(Source source, char *texte)
     if (attendait) {
         attenteFin = false;
     }
+    const bool pinceAttendait = pince.attendReponse && source == pince.source;
+    if (pinceAttendait) {
+        pince.attendReponse = false;            // la pince finit son mouvement, sans réponse
+    }
 
     if (strcmp(texte, "PING") == 0) {
         journal("%s -> Teensy : PING", nomSource(source));
@@ -1745,6 +1906,7 @@ void traiterLigne(Source source, char *texte)
         remettreCouple();
     } else {
         attenteFin = attenteFin || attendait;
+        pince.attendReponse = pince.attendReponse || pinceAttendait;
         journal("%s -> Teensy : \"%s\" (pas une commande : ignoree)", nomSource(source), texte);
     }
 }
@@ -1800,6 +1962,10 @@ void setup()
     while (!Serial && millis() - debut < 1000) {   // le PC est facultatif : 1 s au plus
     }
     essayerReprise();                           // moteurs déjà sous couple : rien n'est coupé
+    pinceDxl.begin(PINCE_DEBIT);
+    if (!preparerPince()) {
+        journal("Pince pas prete : %s (nouvel essai a chaque OPEN / CLOSE)", pince.raison);
+    }
     derniereRepriseMs = millis();
 }
 
@@ -1854,6 +2020,7 @@ void loop()
         essayerReprise();
     }
     repondreFinMouvements();
+    suivrePince();
 
     /* Affichage en continu sur le PC (commande live) ; variateur muet : un essai toutes les 2 s */
     if (affichageContinu && pc && (int32_t)(millis() - prochainAffichageMs) >= 0) {

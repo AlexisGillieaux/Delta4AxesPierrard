@@ -683,6 +683,8 @@ def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float)
     ):
         raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
 
+    # Le robot doit être arrivé : les mouvements rendent la main dès leur lancement
+    attendre_fin_mouvement()
     if not protocole_raspberry_teensy(port, 115200, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
 
@@ -966,7 +968,7 @@ def stop() -> bool:
     depart = getposition(repere="robot")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -510, 0),
+        arrivee=(0, 0, -395, 0),
         vitesse_mm_s=100,
         acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,
