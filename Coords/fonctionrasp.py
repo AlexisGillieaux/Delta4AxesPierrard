@@ -5,8 +5,8 @@ from collections.abc import Iterable
 import math
 from numbers import Integral, Real
 
-_Z_MIN_MM = -480.0
-_Z_MAX_MM = -299.0
+_Z_MIN_MM = -460.0
+_Z_MAX_MM = -250.0
 _AXE4_MIN_DEG = -170.0
 _AXE4_MAX_DEG = 170.0
 
@@ -329,7 +329,6 @@ def set_homing(
  
     # Le Teensy reçoit l'angle du moteur 4 (θ4), comme dans les matrices
     theta4 = float(trajectoires4Axes.tf.axe4_inverse(pose[3]))
-    _verifier_limite_theta4(theta4, "la pose de homing")
     arguments = " ".join(format(valeur, ".15g") for valeur in (*pose[:3], theta4))
     resultat = _envoyer_commande_teensy(
         f"SET_HOMING {arguments}",
@@ -397,10 +396,9 @@ def getposition(
  
  
 def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
-    """POSITION x y z θ4 -> (x, y, z, rz). Un ancien Teensy (POSITION x y z) donne rz = 0."""
-    if not reponse:
-        raise TimeoutError("Aucune position reçue du Teensy.")
     elements = reponse.split()
+    if not elements:
+        raise TimeoutError("Aucune position reçue du Teensy.")
     if elements[0] != "POSITION" or len(elements) not in (4, 5):
         if reponse:
             raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
@@ -414,15 +412,11 @@ def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
             if len(elements) == 5
             else 0.0,
         )
-        valeurs = [float(element) for element in elements[1:]]
     except ValueError as erreur:
         raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
     if not all(math.isfinite(valeur) for valeur in position):
         raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
-    if len(valeurs) == 3:
-        return valeurs[0], valeurs[1], valeurs[2], 0.0
-    rz = float(trajectoires4Axes.tf.axe4_direct(valeurs[3]))
-    return valeurs[0], valeurs[1], valeurs[2], rz
+    return position
 
 
 # ---------------------------------------------------------------------------
@@ -577,19 +571,8 @@ def _verifier_limite_z(z_mm: float, nom: str) -> float:
     return z_mm
 
 
-def _verifier_limite_theta4(theta4_deg: float, nom: str) -> float:
-    if not math.isfinite(theta4_deg) or not _AXE4_MIN_DEG <= theta4_deg <= _AXE4_MAX_DEG:
-        raise ValueError(
-            f"La rotation θ4 de {nom} doit être comprise entre {_AXE4_MIN_DEG:g} et "
-            f"{_AXE4_MAX_DEG:g}° (câble de la pince) ; reçu {theta4_deg:.2f}°."
-        )
-    return theta4_deg
-
-
 def _verifier_matrice_action(points: Iterable[Iterable[int]]) -> None:
     angles = [[valeur / 100 for valeur in point[:4]] for point in points]
-    for numero, angle in enumerate(angles, start=1):
-        _verifier_limite_theta4(angle[3], f"le point {numero} de la matrice")
     poses = trajectoires4Axes.DeltaForward4(angles)
     for numero, pose in enumerate(poses, start=1):
         try:
@@ -1106,6 +1089,7 @@ def stop() -> bool:
     if not homing():
         return False
  
+    attendre_fin_mouvement()
     depart = getposition(repere="robot")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
