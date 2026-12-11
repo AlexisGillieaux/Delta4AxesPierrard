@@ -7,6 +7,9 @@ from numbers import Integral, Real
 
 _Z_MIN_MM = -490.0
 _Z_MAX_MM = -300.0
+# Rotation de la pince (moteur 4) : jamais plus de 170° du zéro (câble), comme le Teensy
+_THETA4_MIN_DEG = -170.0
+_THETA4_MAX_DEG = 170.0
 
 __all__ = [
     "protocole_raspberry_teensy",
@@ -320,6 +323,7 @@ def set_homing(
  
     # Le Teensy reçoit l'angle du moteur 4 (θ4), comme dans les matrices
     theta4 = float(trajectoires4Axes.tf.axe4_inverse(pose[3]))
+    _verifier_limite_theta4(theta4, "la pose de homing")
     arguments = " ".join(format(valeur, ".15g") for valeur in (*pose[:3], theta4))
     resultat = _envoyer_commande_teensy(
         f"SET_HOMING {arguments}",
@@ -557,8 +561,19 @@ def _verifier_limite_z(z_mm: float, nom: str) -> float:
     return z_mm
 
 
+def _verifier_limite_theta4(theta4_deg: float, nom: str) -> float:
+    if not math.isfinite(theta4_deg) or not _THETA4_MIN_DEG <= theta4_deg <= _THETA4_MAX_DEG:
+        raise ValueError(
+            f"La rotation θ4 de {nom} doit être comprise entre {_THETA4_MIN_DEG:g} et "
+            f"{_THETA4_MAX_DEG:g}° (câble de la pince) ; reçu {theta4_deg:.2f}°."
+        )
+    return theta4_deg
+
+
 def _verifier_matrice_action(points: Iterable[Iterable[int]]) -> None:
     angles = [[valeur / 100 for valeur in point[:4]] for point in points]
+    for numero, angle in enumerate(angles, start=1):
+        _verifier_limite_theta4(angle[3], f"le point {numero} de la matrice")
     poses = trajectoires4Axes.DeltaForward4(angles)
     for numero, pose in enumerate(poses, start=1):
         try:

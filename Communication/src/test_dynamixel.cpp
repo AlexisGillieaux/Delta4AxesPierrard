@@ -19,7 +19,9 @@
  *   info             modèle, ID, vitesse, mode, couple, position, tension, température, erreurs
  *   led 1 | led 0    allume / éteint la LED du moteur : PREMIER ESSAI, rien ne bouge
  *   on | off         couple. on : le moteur tient sa position actuelle, sans bouger
- *   a 90             va à 90° (0 à 360°, 180 = milieu), lentement, puis affiche l'arrivée
+ *   a 90             va à 90° (0 à 360°, 180 = milieu), lentement, puis affiche l'arrivée.
+ *                    Rotation : 0 à 320,9° seulement (zéro du plateau à 150,9° = 1717 pas,
+ *                    jamais plus de 170° de part et d'autre : câble de la pince)
  *   + | -            10° de plus ou de moins
  *   vit 20           vitesse des mouvements, 1 à 100 (x 0,229 tr/min ; 20 = 27°/s)
  *   force 50         serrage : mode 5 (position avec courant limité) et force à 50 % du courant
@@ -48,6 +50,12 @@ constexpr double PAS_PAR_TOUR = 4096.0;
 constexpr double PAS_PLUS_MOINS_DEG = 10.0;
 constexpr uint32_t DUREE_MOUVEMENT_MAX_MS = 15000;
 constexpr uint32_t ARRET_MS = 400;              // plus de 2 pas en 400 ms : le moteur est bloqué (pièce)
+
+/* Rotation du plateau : θ4 = 0 à 1717 pas (150,9°), butées à 170° de part et d'autre (comme
+   main.cpp). En mode 3 (un tour, 0 à 360°), ce test ne va qu'entre 0 et 320,9° (θ4 de -150,9 à
+   +170) et ne part que de là : plus bas que 0°, il faut le mode 4 de main.cpp. */
+constexpr int32_t ROT_ZERO_PAS = 1717;
+constexpr int32_t ROT_MAX_PAS = ROT_ZERO_PAS + (int32_t)(170.0 * PAS_PAR_TOUR / 360.0);   // 3651 pas = 320,9°
 
 /* Registres de la série X (adresse, taille en octets) */
 constexpr uint16_t REG_MODELE = 0;              // 2
@@ -289,7 +297,8 @@ void info(Moteur &m)
     static const Ligne LIGNES[] = {
         {REG_MODELE, 2, "modele"},         {REG_FIRMWARE, 1, "firmware"},   {REG_ID, 1, "ID"},
         {REG_DEBIT, 1, "vitesse bus (0 = 9600, 1 = 57600, 2 = 115200, 3 = 1M)"},
-        {REG_MODE, 1, "mode (3 = position, 5 = position avec force limitee)"}, {REG_COUPLE, 1, "couple (1 = actif)"},
+        {REG_MODE, 1, "mode (3 = position, 4 = plusieurs tours (main.cpp, rotation), 5 = force limitee)"},
+        {REG_COUPLE, 1, "couple (1 = actif)"},
         {REG_PILOTAGE, 1, "drive mode (4 et plus : profil en temps, regle par main.cpp pour la rotation)"},
         {REG_LIMITE_COURANT, 2, "courant maximum du moteur (= force 100 %)"}, {REG_COURANT_MAX, 2, "force en mode 5"},
         {REG_ERREUR_MATERIEL, 1, "erreur materielle (bits : 0 tension, 2 chaleur, 3 codeur, 4 choc, 5 surcharge)"},
@@ -363,7 +372,8 @@ void mettreCouple(Moteur &m)
         return;
     }
     if (mode != 3 && mode != 5) {
-        Serial.printf("   Mode %lu : ce test ne travaille qu'en mode 3 (position) ou 5 (force)\n", (unsigned long)mode);
+        Serial.printf("   Mode %lu : ce test ne travaille qu'en mode 3 (position) ou 5 (force) : off puis position\n",
+                      (unsigned long)mode);
         return;
     }
     /* Profil en vitesse (main.cpp met la rotation en profil en temps) : seulement couple coupé */
@@ -401,6 +411,22 @@ void allerA(Moteur &m, double degres)
     }
     degres = constrain(degres, 0.0, 360.0);
     const uint32_t cible = (uint32_t)constrain(lround(degres * PAS_PAR_TOUR / 360.0), 0L, 4095L);
+    if (&m == &rotation) {
+        uint32_t actuel = 0;
+        if (!lire(m, REG_POSITION, 4, actuel)) {
+            return;
+        }
+        if ((int32_t)actuel < 0 || (int32_t)actuel > ROT_MAX_PAS) {
+            Serial.printf("   Rotation a %.1f deg : hors de 0 a %.1f deg, ce test ne la bouge pas (HOMING de main.cpp)\n",
+                          (int32_t)actuel * 360.0 / PAS_PAR_TOUR, ROT_MAX_PAS * 360.0 / PAS_PAR_TOUR);
+            return;
+        }
+        if ((int32_t)cible > ROT_MAX_PAS) {
+            Serial.printf("   Rotation : %.1f deg au plus (170 deg apres le zero, a %.1f deg)\n",
+                          ROT_MAX_PAS * 360.0 / PAS_PAR_TOUR, ROT_ZERO_PAS * 360.0 / PAS_PAR_TOUR);
+            return;
+        }
+    }
     if (!(ecrire(m, REG_VITESSE, 4, vitesse) && ecrire(m, REG_CONSIGNE, 4, cible))) {
         return;
     }

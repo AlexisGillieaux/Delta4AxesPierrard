@@ -172,16 +172,20 @@ constexpr uint32_t PINCE_DUREE_MAX_MS = 1500;   // la réponse part avant les 2 
 /* AXE 4 (rotation du plateau) : servo DYNAMIXEL XC330 sur Serial8 (RX8 broche 34, TX8 broche 35),
    sens du bus par la broche OE 36. Réglages d'usine : ID 1, 57600 bauds. θ4 (4e colonne des
    matrices, en degrés moteur : θ4 = rz tant que RAPPORT_AXE4 = 1 dans delta_transform.py) donne
-   l'angle du servo AXE4_ZERO_SERVO_DEG + AXE4_SENS * θ4. Servo en mode 3 (position, un tour) avec
-   un profil en TEMPS : pendant un mouvement, le Teensy lui envoie toutes les AXE4_PERIODE_MS la
-   position prévue AXE4_AVANCE_MS plus tard, à atteindre en AXE4_AVANCE_MS. Il tourne donc en
-   même temps que les bras, en suivant les points reçus. */
+   la position du servo AXE4_ZERO_PAS + AXE4_SENS * θ4 (4096 pas par tour). Avec le zéro à 150,9°,
+   θ4 = -170 tombe sous 0° du servo (-217 pas) : servo en mode 4 (position étendue, plusieurs
+   tours, consignes négatives possibles). Sa position n'est sûre qu'à un tour près (remise sur un
+   tour quand il est rallumé) : au réglage, le Teensy prend le tour qui met θ4 au plus près de 0.
+   Toute consigne est ramenée entre AXE4_MIN_DEG et AXE4_MAX_DEG. Profil en TEMPS : pendant un
+   mouvement, le Teensy lui envoie toutes les AXE4_PERIODE_MS la position prévue AXE4_AVANCE_MS
+   plus tard, à atteindre en AXE4_AVANCE_MS. Il tourne donc en même temps que les bras. */
 constexpr uint8_t AXE4_OE = 36;
 constexpr uint32_t AXE4_DEBIT = 57600;
-constexpr double AXE4_ZERO_SERVO_DEG = 180.0;   // angle du servo (test_dynamixel : rot, a 180) à θ4 = 0. À VÉRIFIER
-constexpr int8_t AXE4_SENS = 1;                 // +1 : θ4 > 0 fait monter l'angle du servo. À VÉRIFIER
-constexpr double AXE4_MIN_DEG = -170.0;         // butées logicielles de θ4 (câble de la pince)
+constexpr int32_t AXE4_ZERO_PAS = 1717;         // position du servo à θ4 = 0 (150,9°), mesurée
+constexpr int8_t AXE4_SENS = 1;                 // +1 : θ4 > 0 fait monter la position du servo. À VÉRIFIER
+constexpr double AXE4_MIN_DEG = -170.0;         // butées de θ4 : jamais plus de 170° du zéro (câble de la pince)
 constexpr double AXE4_MAX_DEG = 170.0;
+constexpr double AXE4_DEPASSEMENT_DEG = 5.0;    // au réglage, θ4 plus loin que les butées + 5° : servo libre
 constexpr double AXE4_VITESSE_MAX_DEG_S = 180.0;   // vitesse max de θ4 dans une matrice
 constexpr double AXE4_ECART_DEPART_DEG = 1.0;   // matrice refusée si θ4 part de plus loin
 constexpr double HOMING_AXE4_DEG = 0.0;         // θ4 du homing (SET_HOMING le remplace)
@@ -189,9 +193,8 @@ constexpr uint32_t AXE4_PERIODE_MS = 20;
 constexpr uint32_t AXE4_AVANCE_MS = 100;        // une pause du Teensy plus courte ne l'arrête pas
 constexpr uint8_t AXE4_ECHECS_MAX = 5;          // envois ratés de suite : mouvement arrêté
 constexpr size_t AXE4_POINTS = 101;             // points de θ4 gardés par mouvement (en file aussi)
-static_assert(AXE4_ZERO_SERVO_DEG - AXE4_MAX_DEG >= 0.0 && AXE4_ZERO_SERVO_DEG + AXE4_MAX_DEG < 360.0
-                  && AXE4_ZERO_SERVO_DEG + AXE4_MIN_DEG >= 0.0 && AXE4_ZERO_SERVO_DEG - AXE4_MIN_DEG < 360.0,
-              "les butees de l'axe 4 doivent rester dans le tour du servo (0 a 360 deg)");
+static_assert(AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG < 180.0 && AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG > -180.0,
+              "butees de l'axe 4 a moins de 180 deg du zero : sinon le tour du servo serait ambigu");
 
 /* STOP_AFTER_MOVE : pas de coupure du couple si le plateau s'arrête plus haut (il tomberait).
    stop() de fonctionrasp.py s'arrête à z = -395 : avec la pince montée, c'est la hauteur de repos */
@@ -313,8 +316,9 @@ double homingAxe4Deg = HOMING_AXE4_DEG;
 
 Dynamixel axe4Dxl(Serial8, AXE4_OE);
 struct EtatAxe4 {
-    bool pret = false;                          // trouvé et réglé (mode 3, profil en temps), sous couple
+    bool pret = false;                          // trouvé et réglé (mode 4, profil en temps), sous couple
     char raison[96] = "pas encore cherche";
+    int32_t zeroPas = AXE4_ZERO_PAS;            // θ4 = 0 dans le tour lu au réglage (AXE4_ZERO_PAS + k x 4096)
     double consigneDeg = 0.0;                   // dernier θ4 envoyé (ou lu au réglage)
     bool actif = false;                         // rotation en cours, suivie par suivreAxe4()
     ProfilAxe4 profil;                          // θ4 du mouvement en cours (ou du dernier)
@@ -532,20 +536,21 @@ double angleDe(size_t axe, int32_t pas)
 
 /* ------------------------- Axe 4 (servo de rotation) ------------------------- */
 
-/* Angle du servo (pas, 4096 par tour) <-> θ4 (degrés) */
+/* Position du servo (pas, 4096 par tour, signée en mode 4) <-> θ4 (degrés) */
 double degAxe4(uint32_t pas)
 {
-    return AXE4_SENS * ((int32_t)pas * 360.0 / 4096.0 - AXE4_ZERO_SERVO_DEG);
+    return AXE4_SENS * ((int32_t)pas - axe4.zeroPas) * 360.0 / 4096.0;
 }
 
 uint32_t pasAxe4(double deg)
 {
-    return (uint32_t)constrain(lround((AXE4_ZERO_SERVO_DEG + AXE4_SENS * deg) * 4096.0 / 360.0), 0L, 4095L);
+    return (uint32_t)(axe4.zeroPas + AXE4_SENS * (int32_t)lround(deg * 4096.0 / 360.0));
 }
 
-/* Trouve le servo et le règle : mode 3, profil en temps, puis couple (en tenant sa position).
+/* Trouve le servo et le règle : mode 4, profil en temps, puis couple (en tenant sa position).
    Mode et profil ne se changent que couple coupé : s'il le faut, le couple est coupé un instant
-   (axe vertical, sans poids à tenir : rien ne tombe). */
+   (axe vertical, sans poids à tenir : rien ne tombe). Plateau plus loin que les butées : servo
+   laissé libre, à ramener à la main (son tour serait ambigu, le câble pourrait s'enrouler). */
 bool preparerAxe4()
 {
     uint16_t modele;
@@ -555,31 +560,64 @@ bool preparerAxe4()
         snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
         return axe4.pret = false;
     }
-    if ((mode != 3 || !(pilotage & 4)) && couple) {
+    if ((mode != 4 || !(pilotage & 4)) && couple) {
         if (!axe4Dxl.ecrire(DXL::COUPLE, 1, 0)) {
             snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
             return axe4.pret = false;
         }
         couple = 0;
-        journal("Axe 4 : couple coupe un instant pour le regler (mode %lu -> 3, profil en temps)", (unsigned long)mode);
+        journal("Axe 4 : couple coupe un instant pour le regler (mode %lu -> 4, profil en temps)", (unsigned long)mode);
     }
-    if ((mode != 3 && !axe4Dxl.ecrire(DXL::MODE, 1, 3))
+    if ((mode != 4 && !axe4Dxl.ecrire(DXL::MODE, 1, 4))
         || (!(pilotage & 4) && !axe4Dxl.ecrire(DXL::PILOTAGE, 1, pilotage | 4))
         || !axe4Dxl.ecrire(DXL::ACCELERATION, 4, 0)          // profil en temps : vitesse constante
         || !axe4Dxl.ecrire(DXL::VITESSE, 4, AXE4_AVANCE_MS)  // profil en temps : durée (ms)
-        || !axe4Dxl.lire(DXL::POSITION, 4, position)
-        || (!couple && !(axe4Dxl.ecrire(DXL::CONSIGNE, 4, position) && axe4Dxl.ecrire(DXL::COUPLE, 1, 1)))) {
+        || !axe4Dxl.lire(DXL::POSITION, 4, position)) {
+        snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
+        return axe4.pret = false;
+    }
+    /* Tour du servo qui met θ4 entre -180 et +180 */
+    axe4.zeroPas = AXE4_ZERO_PAS + 4096 * (int32_t)floor(((int32_t)position - AXE4_ZERO_PAS + 2048) / 4096.0);
+    const double deg = degAxe4(position);
+    if (deg < AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG || deg > AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG) {
+        if (couple) {
+            axe4Dxl.ecrire(DXL::COUPLE, 1, 0);
+        }
+        axe4.consigneDeg = deg;                 // GETPOSITION le donne : le Raspberry ne part pas de là
+        snprintf(axe4.raison, sizeof(axe4.raison), "theta4 = %.0f deg, hors des butees : tourner le plateau a la main vers 0",
+                 deg);
+        journal("Axe 4 : %s (servo libre)", axe4.raison);
+        return axe4.pret = false;
+    }
+    if (!couple && !(axe4Dxl.ecrire(DXL::CONSIGNE, 4, position) && axe4Dxl.ecrire(DXL::COUPLE, 1, 1))) {
         snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
         return axe4.pret = false;
     }
     axe4.raison[0] = '\0';
-    axe4.consigneDeg = degAxe4(position);
-    journal("Axe 4 pret : ID %u, modele %u, theta4 = %.2f deg (servo a %.1f deg)", axe4Dxl.id, modele,
-            axe4.consigneDeg, (int32_t)position * 360.0 / 4096.0);
-    if (axe4.consigneDeg < AXE4_MIN_DEG || axe4.consigneDeg > AXE4_MAX_DEG) {
+    axe4.consigneDeg = deg;
+    journal("Axe 4 pret : ID %u, modele %u, theta4 = %.2f deg (servo a %ld pas, zero a %ld)", axe4Dxl.id, modele, deg,
+            (long)(int32_t)position, (long)axe4.zeroPas);
+    if (deg < AXE4_MIN_DEG || deg > AXE4_MAX_DEG) {
         journal("   ATTENTION : theta4 hors des butees [%.0f, %.0f] : HOMING le ramene", AXE4_MIN_DEG, AXE4_MAX_DEG);
     }
     return axe4.pret = true;
+}
+
+/* Prêt à tourner : sous couple. Couple coupé (servo rallumé : sa position est revenue sur un
+   tour) ou servo pas prêt : nouveau réglage, qui relit son tour. */
+bool axe4Pret()
+{
+    uint32_t couple = 0;
+    if (axe4.pret) {
+        const bool lu = axe4Dxl.lire(DXL::COUPLE, 1, couple);
+        if (lu && couple == 1) {
+            return true;
+        }
+        if (lu) {
+            journal("Axe 4 : couple coupe (servo rallume ?) : nouveau reglage");
+        }
+    }
+    return preparerAxe4();
 }
 
 /* θ4 à cet instant, lu dans le servo */
@@ -607,9 +645,11 @@ double angleAxe4A(const ProfilAxe4 &p, double t)
     return (p.centiemes[k] + (x - k) * (p.centiemes[k + 1] - p.centiemes[k])) / 100.0;
 }
 
-/* Une consigne au servo ; false si elle n'est pas passée ou si le servo signale une erreur */
+/* Une consigne au servo, toujours dans les butées ; false si elle n'est pas passée ou si le servo
+   signale une erreur */
 bool envoyerAxe4(double deg)
 {
+    deg = constrain(deg, AXE4_MIN_DEG, AXE4_MAX_DEG);
     if (!axe4Dxl.ecrire(DXL::CONSIGNE, 4, pasAxe4(deg))) {
         return false;
     }
@@ -1366,12 +1406,13 @@ void accepterMatrice(Source source)
     static Mouvement mv;                        // ~1 ko : pas sur la pile
     mv = Mouvement();
     preparerProfilAxe4(mv.axe4);
-    if (mv.axe4.bouge && !axe4.pret && !preparerAxe4()) {
+    const bool axe4Utilisable = (mv.axe4.bouge || axe4.pret) && axe4Pret();
+    if (mv.axe4.bouge && !axe4Utilisable) {
         snprintf(message, sizeof(message), "ERROR_AXE4_PAS_PRET (servo de rotation : %s)", axe4.raison);
         repondre(source, message);
         return;
     }
-    if (axe4.pret) {
+    if (axe4Utilisable) {
         double depart4;
         if (!departAttenduAxe4(depart4)) {
             snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS (axe 4 : %s)", axe4Dxl.erreur());
@@ -1505,7 +1546,7 @@ void lancerHoming(Source source)
     }
     /* Axe 4 : ramené à homingAxe4Deg avec les bras. Servo absent : homing des bras seuls. */
     double depart4 = homingAxe4Deg;
-    if (!axe4.pret && !preparerAxe4()) {
+    if (!axe4Pret()) {
         journal("   Axe 4 pas pret (%s) : homing des bras seuls", axe4.raison);
     } else if (!departAttenduAxe4(depart4)) {
         snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS (axe 4 : %s)", axe4Dxl.erreur());
@@ -1834,7 +1875,7 @@ void afficherEtat()
     }
     double deg4;
     if (lireAxe4(deg4)) {
-        journal("   Axe 4 : pret, theta4 = %.2f deg (servo a %.1f deg)%s", deg4, AXE4_ZERO_SERVO_DEG + AXE4_SENS * deg4,
+        journal("   Axe 4 : pret, theta4 = %.2f deg (butees %.0f / %.0f)%s", deg4, AXE4_MIN_DEG, AXE4_MAX_DEG,
                 axe4.actif ? ", en rotation" : "");
     } else {
         journal("   Axe 4 : pas pret (%s)", axe4.pret ? axe4Dxl.erreur() : axe4.raison);
@@ -1877,8 +1918,8 @@ bool lireBras(int32_t pos[NB_AXES], double angle[NB_AXES])
 double theta4Actuel()
 {
     double deg;
-    if (!axe4.pret && !axe4.actif) {
-        preparerAxe4();                         // branché depuis le démarrage ?
+    if (!axe4.actif) {
+        axe4Pret();                             // branché ou rallumé depuis le démarrage ?
     }
     if (lireAxe4(deg)) {
         return deg;
