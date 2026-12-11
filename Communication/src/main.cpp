@@ -61,7 +61,14 @@
  *                            connu. Le Teensy garde le repère pour les programmes du Raspberry, qui
  *                            font eux-mêmes la conversion : matrices, SET_HOMING et GETPOSITION restent
  *                            dans le repère robot. Redémarrage du Teensy : repère robot, rien de gardé.
- *   autre ligne           (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
+ *   SET_TOOL x y z        -> TOOL_SET : garde l'outil (pointe en mm dans le repère de la bride, calculée
+ *                            par creer_repere_outil(), méthode 3 points) et le rend actif
+ *   USE_TOOL BRIDE | OUTIL -> TOOL_USED : choisit ce que suivent les mouvements ; ERROR_USE_TOOL si
+ *                            l'outil n'a pas été donné
+ *   GET_TOOL              -> TOOL BRIDE | TOOL OUTIL, suivi de x y z si l'outil est connu. Comme pour le
+ *                            repère : le Raspberry fait la conversion, matrices et GETPOSITION restent
+ *                            ceux de la bride. Redémarrage du Teensy : bride, rien de gardé.
+ *   autre ligne          (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
  *
  * Commandes du PC seulement (moniteur série, majuscules ou minuscules) :
  *   homing                comme HOMING ci-dessus
@@ -311,6 +318,12 @@ double repereUtilisateur[4] = {};               // x, y, z de l'origine (mm), rz
 bool repereConnu = false;                       // SET_FRAME reçu depuis le démarrage
 bool repereUtilisateurActif = false;            // false : repère robot
 
+/* Outil, gardé lui aussi entre deux programmes (SET_TOOL, USE_TOOL, GET_TOOL) */
+constexpr double OUTIL_MAX_MM = 500.0;          // SET_TOOL refusé au-delà (valeur absurde)
+double outil[3] = {};                           // pointe de l'outil dans le repère de la bride (mm)
+bool outilConnu = false;                        // SET_TOOL reçu depuis le démarrage
+bool outilActif = false;                        // false : les mouvements suivent la bride
+
 double homingDeg[NB_AXES] = {HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2]};   // pose visée par HOMING
 double homingAxe4Deg = HOMING_AXE4_DEG;
 
@@ -527,6 +540,17 @@ void versRepereUtilisateur(const double p[3], double u[3])
     u[0] = c * dx + s * dy;
     u[1] = -s * dx + c * dy;
     u[2] = p[2] - repereUtilisateur[2];
+}
+
+/* Pointe de l'outil (repère robot, mm) pour la bride en b, plateau tourné de rz degrés
+   (rz = θ4 tant que RAPPORT_AXE4 = 1 dans delta_transform.py). b et pointe peuvent être le même tableau. */
+void pointeOutil(const double b[3], double rzDeg, double pointe[3])
+{
+    const double c = cos(rzDeg * DEG_TO_RAD), s = sin(rzDeg * DEG_TO_RAD);
+    const double x = b[0] + c * outil[0] - s * outil[1], y = b[1] + s * outil[0] + c * outil[1];
+    pointe[0] = x;
+    pointe[1] = y;
+    pointe[2] = b[2] + outil[2];
 }
 
 double angleDe(size_t axe, int32_t pas)
@@ -1700,6 +1724,59 @@ void commandeGetFrame(Source source)
     repondre(source, message);
 }
 
+/* ------------------------- Outil ------------------------- */
+
+/* SET_TOOL x y z : outil gardé et actif. Rien ne bouge. */
+void commandeSetTool(Source source, const char *arguments)
+{
+    journal("%s -> Teensy : SET_TOOL%s", nomSource(source), arguments);
+    double v[3];
+    if (!lireNombres(arguments, v, 3)) {
+        repondre(source, "ERROR_SET_TOOL (3 nombres attendus : SET_TOOL x y z)");
+        return;
+    }
+    for (int k = 0; k < 3; k++) {
+        if (fabs(v[k]) > OUTIL_MAX_MM) {
+            repondre(source, "ERROR_SET_TOOL (pointe a plus de 500 mm de la bride)");
+            return;
+        }
+    }
+    memcpy(outil, v, sizeof(outil));
+    outilConnu = true;
+    outilActif = true;
+    repondre(source, "TOOL_SET");
+    journal("   Outil : pointe a x %.2f  y %.2f  z %.2f mm de la bride, actif jusqu'au redemarrage du Teensy", v[0], v[1],
+            v[2]);
+}
+
+/* USE_TOOL BRIDE ou USE_TOOL OUTIL */
+void commandeUseTool(Source source, const char *nom)
+{
+    journal("%s -> Teensy : USE_TOOL %s", nomSource(source), nom);
+    const bool avecOutil = strcmp(nom, "OUTIL") == 0;
+    if (!avecOutil && strcmp(nom, "BRIDE") != 0) {
+        repondre(source, "ERROR_USE_TOOL (BRIDE ou OUTIL attendu)");
+    } else if (avecOutil && !outilConnu) {
+        repondre(source, "ERROR_USE_TOOL (aucun outil depuis le demarrage du Teensy : creer_repere_outil())");
+    } else {
+        outilActif = avecOutil;
+        repondre(source, "TOOL_USED");
+    }
+}
+
+void commandeGetTool(Source source)
+{
+    journal("%s -> Teensy : GET_TOOL", nomSource(source));
+    const char *actif = outilActif ? "OUTIL" : "BRIDE";
+    char message[160];
+    if (outilConnu) {
+        snprintf(message, sizeof(message), "TOOL %s %.6f %.6f %.6f", actif, outil[0], outil[1], outil[2]);
+    } else {
+        snprintf(message, sizeof(message), "TOOL %s", actif);
+    }
+    repondre(source, message);
+}
+
 /* ------------------------- Pince ------------------------- */
 
 /* Trouve la pince et la règle : mode 5, force, vitesse, puis couple (en tenant sa position). Le mode
@@ -1866,6 +1943,12 @@ void afficherEtat()
     } else {
         journal("   Repere actif : ROBOT (pas de repere utilisateur)");
     }
+    if (outilConnu) {
+        journal("   Outil actif : %s (pointe a x %.1f  y %.1f  z %.1f mm de la bride)", outilActif ? "OUTIL" : "BRIDE",
+                outil[0], outil[1], outil[2]);
+    } else {
+        journal("   Outil actif : BRIDE (pas d'outil)");
+    }
     uint32_t pincePos = 0, pinceTemp = 0;
     if (pince.prete && pinceDxl.lire(DXL::POSITION, 4, pincePos) && pinceDxl.lire(DXL::TEMPERATURE, 1, pinceTemp)) {
         journal("   Pince : prete, a %.1f deg, %lu C%s", (int32_t)pincePos * 360.0 / 4096.0, (unsigned long)pinceTemp,
@@ -1956,9 +2039,15 @@ bool afficherPose()
         journal("POS : lecture impossible (%s)", erreurBus());
         return false;
     }
-    char bride[128];
+    double deg4;
+    const bool axe4Lu = lireAxe4(deg4);
+    char bride[192];
     if (directe(angle, p)) {
-        const int n = snprintf(bride, sizeof(bride), "x %+6.1f  y %+6.1f  z %+6.1f mm", p[0], p[1], p[2]);
+        int n = snprintf(bride, sizeof(bride), "x %+6.1f  y %+6.1f  z %+6.1f mm", p[0], p[1], p[2]);
+        if (outilActif && axe4Lu) {
+            pointeOutil(p, deg4, p);            // le repère utilisateur porte alors sur la pointe
+            n += snprintf(bride + n, sizeof(bride) - n, " | pointe x %+6.1f  y %+6.1f  z %+6.1f mm", p[0], p[1], p[2]);
+        }
         if (repereUtilisateurActif) {
             double u[3];
             versRepereUtilisateur(p, u);
@@ -1967,9 +2056,8 @@ bool afficherPose()
     } else {
         snprintf(bride, sizeof(bride), "configuration impossible (zero ?)");
     }
-    double deg4;
     char axe4Texte[32] = " | axe 4 ?";
-    if (lireAxe4(deg4)) {
+    if (axe4Lu) {
         snprintf(axe4Texte, sizeof(axe4Texte), " | axe 4 %+7.2f deg", deg4);
     }
     journal("POS  bras %+7.2f %+7.2f %+7.2f deg | %6ld %6ld %6ld pas | bride %s%s%s", angle[0], angle[1], angle[2],
@@ -2312,6 +2400,12 @@ void traiterLigne(Source source, char *texte)
         commandeUseFrame(source, texte + 10);
     } else if (strcmp(texte, "GET_FRAME") == 0) {
         commandeGetFrame(source);
+    } else if (strncmp(texte, "SET_TOOL", 8) == 0 && (texte[8] == ' ' || texte[8] == '\0')) {
+        commandeSetTool(source, texte + 8);
+    } else if (strncmp(texte, "USE_TOOL ", 9) == 0) {
+        commandeUseTool(source, texte + 9);
+    } else if (strcmp(texte, "GET_TOOL") == 0) {
+        commandeGetTool(source);
     } else if (strcmp(texte, "WAIT_MOTION") == 0) {
         commandeWaitMotion(source);
     } else if (strcmp(texte, "STOP_AFTER_MOVE") == 0) {

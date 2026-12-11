@@ -24,6 +24,9 @@ __all__ = [
     "creer_repere_utilisateur",
     "utiliser_repere",
     "repere_actif",
+    "creer_repere_outil",
+    "utiliser_outil",
+    "outil_actif",
     "mouvementJoint",
     "mouvement_point_joint",
     "mouvementLineaire",
@@ -315,8 +318,8 @@ def set_homing(
 ) -> bool:
     """Envoie [x, y, z, alpha] au Teensy, qui doit répondre ``HOMING_SET``.
  
-    z doit rester dans la zone d'action [-490, -300] mm. Toujours dans le repère robot,
-    même si le repère utilisateur est actif.
+    z doit rester dans la zone d'action [_Z_MIN_MM, _Z_MAX_MM]. Toujours dans le repère robot et
+    pour la bride, même si le repère utilisateur ou un outil est actif.
     """
     pose = (x_mm, y_mm, z_mm, alpha_deg)
     if any(isinstance(valeur, bool) or not isinstance(valeur, Real) for valeur in pose):
@@ -346,13 +349,16 @@ def getposition(
     baudrate: int = 115200,
     timeout_s: float = 2,
     repere: str | None = None,
+    outil: str | None = None,
 ) -> tuple[float, float, float, float]:
     """Demande la position instantanée et retourne (x, y, z, rz).
 
-    Le Teensy répond POSITION x y z θ4 ; rz est calculé depuis θ4 (axe4_direct).
+    Le Teensy répond POSITION x y z θ4 (bride, repère robot) ; rz est calculé depuis θ4.
     repere : "robot", "utilisateur", ou None pour le repère actif (voir utiliser_repere).
+    outil : "bride", "outil" (pointe de l'outil), ou None pour l'outil actif (voir utiliser_outil).
     """
     user_frame = _repere_choisi(repere, port, baudrate, timeout_s)
+    tool_frame = _outil_choisi(outil, port, baudrate, timeout_s)
     if not isinstance(port, str) or not port.strip():
         raise ValueError("Indiquez le port série UART, par exemple /dev/serial0.")
     if isinstance(baudrate, bool) or not isinstance(baudrate, int) or baudrate <= 0:
@@ -389,7 +395,9 @@ def getposition(
     if reponse.startswith("ERROR"):
         raise RuntimeError(f"Le Teensy n'a pas pu lire la position : {reponse}")
     position = _decoder_position(reponse)
- 
+    if tool_frame is not None:
+        position = tuple(float(v) for v in trajectoires4Axes.tf.poses4_flange_to_tool(position, tool_frame))
+
     if user_frame is None:
         return position
     return tuple(float(v) for v in trajectoires4Axes.tf.poses4_base_to_user(position, user_frame))
@@ -468,18 +476,33 @@ def _vers_repere_robot(
     port: str,
     baudrate: int,
     timeout_s: float,
-) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Convertit le départ et l'arrivée d'un mouvement dans le repère robot, et vérifie leur x, y."""
+    outil: str | None = None,
+):
+    """Convertit le départ et l'arrivée d'un mouvement dans le repère robot.
+
+    Retourne (départ, arrivée, repère outil ou None). Avec un outil, départ et arrivée sont
+    ceux de la pointe ; la zone d'action est vérifiée sur la bride correspondante.
+    """
+    tf = trajectoires4Axes.tf
     user_frame = _repere_choisi(repere, port, baudrate, timeout_s)
+    tool_frame = _outil_choisi(outil, port, baudrate, timeout_s)
     if user_frame is not None:
-        vers_robot = trajectoires4Axes.tf.poses4_user_to_base
         voulue = tuple(arrivee)
-        depart, arrivee = vers_robot(tuple(depart), user_frame), vers_robot(voulue, user_frame)
+        depart, arrivee = tf.poses4_user_to_base(tuple(depart), user_frame), tf.poses4_user_to_base(voulue, user_frame)
         print(
             f"Repère utilisateur : arrivée {_texte_xyz(voulue)}, "
             f"soit {_texte_xyz(arrivee)} dans le repère robot."
         )
-    return _verifier_limite_xy(depart, "le départ"), _verifier_limite_xy(arrivee, "l'arrivée")
+    depart, arrivee = tuple(float(v) for v in depart), tuple(float(v) for v in arrivee)
+    if tool_frame is None:
+        return _verifier_limite_xy(depart, "le départ"), _verifier_limite_xy(arrivee, "l'arrivée"), None
+    if len(depart) < 4 or len(arrivee) < 4:
+        raise ValueError("Avec un outil, le départ et l'arrivée doivent contenir [x, y, z, rz].")
+    bride_depart, bride_arrivee = tf.poses4_tool_to_flange([depart[:4], arrivee[:4]], tool_frame)
+    print(f"Outil : arrivée de la pointe {_texte_xyz(arrivee)}, soit la bride en {_texte_xyz(bride_arrivee)}.")
+    _verifier_limite_xy(bride_depart, "la bride au départ")
+    _verifier_limite_xy(bride_arrivee, "la bride à l'arrivée")
+    return depart, arrivee, tool_frame
  
  
 def _texte_xyz(pose: Iterable[float]) -> str:
@@ -538,6 +561,135 @@ def repere_actif(
 ) -> str:
     """Demande au Teensy le repère actif : "robot" ou "utilisateur"."""
     return _lire_repere(port, baudrate, timeout_s)[0]
+
+
+# ---------------------------------------------------------------------------
+# Repère outil (méthode 3 points) : la pointe de l'outil touche le même point fixe avec 3 rotations
+# rz différentes de la bride. Le plateau ne tourne qu'autour de Z : cela donne le décalage (x, y)
+# de la pointe, sa longueur (z) se mesure à la règle. Comme le repère utilisateur, c'est le Teensy
+# qui le garde (jusqu'à son redémarrage) et qui sait s'il est actif ; la conversion se fait ici.
+# ---------------------------------------------------------------------------
+
+_ECART_ROTATIONS_OUTIL_MIN_DEG = 30.0   # rz trop proches : décalage de l'outil trop imprécis
+
+
+def _lire_outil(port: str, baudrate: int, timeout_s: float) -> tuple[str, list[float] | None]:
+    """Demande au Teensy l'outil actif ("bride" ou "outil") et le décalage [x, y, z] de l'outil (ou None)."""
+    reponse = _interroger_teensy("GET_TOOL", port, baudrate, timeout_s)
+    noms = {"BRIDE": "bride", "OUTIL": "outil"}
+    elements = reponse.split()
+    try:
+        if len(elements) not in (2, 5) or elements[0] != "TOOL":
+            raise ValueError
+        actif = noms[elements[1]]
+        decalage = [float(element) for element in elements[2:]] or None
+        if not all(map(math.isfinite, decalage or [])) or (actif == "outil" and decalage is None):
+            raise ValueError
+    except (KeyError, ValueError) as erreur:
+        # Pas de retour silencieux à la bride : le robot irait ailleurs
+        raise RuntimeError(f"Outil invalide reçu du Teensy : {reponse}") from erreur
+    return actif, decalage
+
+
+def _outil_choisi(outil: str | None, port: str, baudrate: int, timeout_s: float):
+    """Le repère outil à appliquer (RigidTransform), ou None pour la bride."""
+    if outil not in (None, "bride", "outil"):
+        raise ValueError('L\'outil doit être "bride" ou "outil".')
+    if outil == "bride":
+        return None
+    actif, decalage = _lire_outil(port, baudrate, timeout_s)
+    if (outil or actif) == "bride":
+        return None
+    if decalage is None:
+        raise RuntimeError("Aucun outil : le créer avec creer_repere_outil().")
+    return trajectoires4Axes.tf.tool_frame_from_pose(decalage)
+
+
+def creer_repere_outil(
+    pose1: Iterable[float],
+    pose2: Iterable[float],
+    pose3: Iterable[float],
+    longueur_outil_mm: Real,
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> tuple[float, float, float]:
+    """Crée le repère outil par la méthode 3 points, sans aucun mouvement du robot.
+
+    pose1, pose2, pose3 : poses [x, y, z, rz] de la BRIDE dans le repère robot, relevées avec
+    getposition(repere="robot", outil="bride") pendant que la pointe de l'outil touche le même
+    point fixe, avec 3 rotations rz bien différentes (ex. -90, 0 et 90°).
+    longueur_outil_mm : distance de la bride à la pointe, mesurée à la règle (positive vers le bas).
+
+    Le Teensy garde l'outil et le rend actif : getposition() et les mouvements suivants portent
+    sur la pointe, même dans un autre programme. Retourne le décalage (x, y, z) de la pointe dans
+    le repère de la bride (mm).
+    """
+    tf = trajectoires4Axes.tf
+    poses = []
+    for numero, pose in enumerate((pose1, pose2, pose3), start=1):
+        try:
+            valeurs = [float(valeur) for valeur in pose]
+        except (TypeError, ValueError) as erreur:
+            raise ValueError(f"La pose {numero} doit contenir [x, y, z, rz].") from erreur
+        if len(valeurs) != 4 or not all(map(math.isfinite, valeurs)):
+            raise ValueError(f"La pose {numero} doit contenir quatre nombres finis [x, y, z, rz].")
+        poses.append(valeurs)
+    if isinstance(longueur_outil_mm, bool) or not isinstance(longueur_outil_mm, Real) or not math.isfinite(longueur_outil_mm):
+        raise ValueError("La longueur de l'outil doit être un nombre fini (mm).")
+    rotations = [pose[3] for pose in poses]
+    if max(rotations) - min(rotations) < _ECART_ROTATIONS_OUTIL_MIN_DEG:
+        raise ValueError(
+            f"Les 3 rotations rz ({', '.join(f'{rz:g}' for rz in rotations)}°) sont trop proches : "
+            f"il faut au moins {_ECART_ROTATIONS_OUTIL_MIN_DEG:g}° entre la plus petite et la plus "
+            f"grande (ex. -90, 0 et 90°)."
+        )
+
+    tool_frame = tf.calibrate_tool_frame(poses, -float(longueur_outil_mm))
+    decalage = tuple(float(v) for v in tf.poses4_flange_to_tool([0, 0, 0, 0], tool_frame)[:3])
+    # Qualité : la pointe calculée pour chaque pose devrait tomber sur le même point
+    pointes = tf.poses4_flange_to_tool(poses, tool_frame)
+    centre = [sum(p[k] for p in pointes) / 3 for k in range(3)]
+    ecart_xy = max(math.hypot(p[0] - centre[0], p[1] - centre[1]) for p in pointes)
+    ecart_z = max(p[2] for p in pointes) - min(p[2] for p in pointes)
+
+    arguments = " ".join(format(valeur, ".15g") for valeur in decalage)
+    _envoyer_commande_teensy(f"SET_TOOL {arguments}", "TOOL_SET", port, baudrate, timeout_s)
+    print(
+        f"Outil gardé par le Teensy et actif : pointe à x {decalage[0]:.2f}, y {decalage[1]:.2f}, "
+        f"z {decalage[2]:.2f} mm de la bride. Les 3 poses visent le même point à {ecart_xy:.2f} mm "
+        f"près en x, y (écart de hauteur {ecart_z:.2f} mm)."
+    )
+    if ecart_xy > 2 or ecart_z > 2:
+        print("ATTENTION : poses peu précises (plus de 2 mm) : refaire les relevés si possible.")
+    return decalage
+
+
+def utiliser_outil(
+    outil: str,
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> bool:
+    """Choisit ce que suivent les prochains mouvements et getposition() : "bride" ou "outil".
+
+    Le Teensy garde ce choix, même pour un autre programme.
+    """
+    noms = {"bride": "BRIDE", "outil": "OUTIL"}
+    if outil not in noms:
+        raise ValueError('L\'outil doit être "bride" ou "outil".')
+    _envoyer_commande_teensy(f"USE_TOOL {noms[outil]}", "TOOL_USED", port, baudrate, timeout_s)
+    print(f"Outil actif : {outil}.")
+    return True
+
+
+def outil_actif(
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> str:
+    """Demande au Teensy l'outil actif : "bride" ou "outil"."""
+    return _lire_outil(port, baudrate, timeout_s)[0]
  
  
 def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
@@ -619,12 +771,14 @@ def mouvementJoint(
     baudrate: int = 115200,
     timeout_s: float = 2,
     repere: str | None = None,
+    outil: str | None = None,
 ) -> bool:
     """Calcule puis transmet une trajectoire articulaire au Teensy.
- 
-    depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None.
+
+    depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None,
+    pour la "bride", la pointe de l'"outil", ou l'outil actif si outil vaut None.
     """
-    depart, arrivee = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s)
+    depart, arrivee, tool_frame = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s, outil)
  
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
@@ -639,12 +793,13 @@ def mouvementJoint(
         v_max_axe4_deg_s=vitesse_axe4_deg_s,
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
+        tool_frame=tool_frame,
     )
- 
+
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
         return False
- 
+
     pas_ms = max(1, round(duree_s * 1000 / (len(trajectoire) - 1)))
     matrice = [
         [round(float(angle*100)) for angle in point] + [pas_ms]
@@ -685,14 +840,17 @@ def mouvementLineaire(
     baudrate: int = 115200,
     timeout_s: float = 2,
     repere: str | None = None,
+    outil: str | None = None,
 ) -> bool:
     """Calcule puis transmet une trajectoire linéaire du TCP au Teensy.
- 
-    depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None.
+
+    depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None,
+    pour la "bride", la pointe de l'"outil", ou l'outil actif si outil vaut None. Avec un outil,
+    c'est la pointe qui va en ligne droite.
     """
     vitesse_mm_s = _verifier_vitesse_mm_s(vitesse_mm_s)
     acceleration_mm_s2 = _verifier_acceleration_mm_s2(acceleration_mm_s2)
-    depart, arrivee = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s)
+    depart, arrivee, tool_frame = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s, outil)
  
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
@@ -709,12 +867,13 @@ def mouvementLineaire(
         v_max_axe4_deg_s=vitesse_axe4_deg_s,
         a_max_axe4_deg_s2=acceleration_axe4_deg_s2,
         dt=dt_s,
+        tool_frame=tool_frame,
     )
- 
+
     if duree_s <= 0:
         fin_communication(port, baudrate, timeout_s)
         return False
- 
+
     pas_ms = max(1, round(duree_s * 1000 / (len(trajectoire) - 1)))
     matrice = [
         [round(float(angle*100)) for angle in point] + [pas_ms]
@@ -1083,18 +1242,18 @@ def stop() -> bool:
     Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
     par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
     fin du mouvement en cours. Le Teensy refuse de couper si le plateau s'arrête
-    au-dessus de z = -390 (ARRET_Z_MAX_MM dans main.cpp).
+    au-dessus de z = -390 (ARRET_Z_MAX_MM dans main.cpp). z = -395 : hauteur de repos avec la
+    pince. Toujours pour la bride, même si un outil est actif.
     """
     protocole_raspberry_teensy()  # erreur si déjà arrêté : homing() remettrait les moteurs en marche
     if not homing():
         return False
- 
+
     attendre_fin_mouvement()
-    depart = getposition(repere="robot")
+    depart = getposition(repere="robot", outil="bride")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -460, 0),
-        
+        arrivee=(0, 0, -395, 0),
         vitesse_mm_s=100,
         acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,
@@ -1102,6 +1261,7 @@ def stop() -> bool:
         vitesse_axe4_deg_s=60,
         acceleration_axe4_deg_s2=80,
         repere="robot",
+        outil="bride",
     )
     if not mouvement_effectue:
         return False

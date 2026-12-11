@@ -408,6 +408,19 @@ def test_calibration_outil():
     print(f"calibration outil : exacte ; avec bruit de 0.05 mm, erreur = {erreur:.3f} mm ; rz unique refusé")
 
 
+def test_bride_vers_pointe_outil():
+    """poses4_flange_to_tool = MGD avec l'outil ; poses4_tool_to_flange en est l'inverse."""
+    tool = dt.tool_frame_from_pose([30.0, -20.0, -80.0])
+    angles = np.array([[10.0, 20.0, 15.0, 0.0], [30.0, 5.0, 25.0, 90.0], [20.0, 20.0, 20.0, -135.0]])
+    brides = dt.DeltaForward4(angles)
+    pointes = dt.poses4_flange_to_tool(brides, tool)
+    assert np.allclose(pointes, dt.delta_forward_to_poses4(angles, tool), atol=1e-9), "différent du MGD avec outil"
+    assert np.allclose(dt.poses4_tool_to_flange(pointes, tool), brides, atol=1e-9), "aller-retour bride -> pointe"
+    assert np.allclose(dt.poses4_flange_to_tool(brides[1], tool), pointes[1]), "une seule pose (shape (4,))"
+    assert np.allclose(dt.poses4_flange_to_tool(brides, None), brides), "None = pas d'outil"
+    print("bride <-> pointe : égal au MGD avec outil, aller-retour exact")
+
+
 def test_poses4_et_repere_identite():
     """Les poses [x, y, z, rz] <-> angles passent par les transformées, sans perdre les rotations > 180°."""
     tool, user = dt.tool_frame_from_pose(OUTIL_CRAYON), dt.user_frame_from_pose(USER_TABLE)
@@ -654,6 +667,7 @@ TESTS = [
     test_reperes_inclines_refuses,
     test_hors_espace_de_travail,
     test_formes_de_sortie,
+    test_bride_vers_pointe_outil,
     test_poses4_et_repere_identite,
     test_trajectoires_sans_reperes_inchangees,
     test_trajectoires_avec_reperes,

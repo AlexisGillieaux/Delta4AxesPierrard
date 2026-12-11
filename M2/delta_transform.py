@@ -583,3 +583,26 @@ def poses4_user_to_base(poses4, user_frame=None) -> np.ndarray:
 def poses4_base_to_user(poses4, user_frame=None) -> np.ndarray:
     """Convertit des poses du repère base vers le repère utilisateur : inverse de poses4_user_to_base."""
     return _changer_repere_poses4(poses4, _inv_rigide(_hom(user_frame)))
+
+
+def _decaler_outil(poses4, tool_frame, signe: float) -> np.ndarray:
+    """Ajoute (signe = 1) ou retire (signe = -1) Rz(rz) @ t_outil à x, y, z de poses [x, y, z, rz]."""
+    p = np.array(poses4, dtype=float)
+    if p.ndim not in (1, 2) or p.shape[-1] != 4:
+        raise ValueError(f"Poses [x, y, z, rz] attendues, reçu une shape {p.shape}")
+    q = np.atleast_2d(p)
+    q[:, :3] += signe * (_rot_z(q[:, 3]) @ _hom(tool_frame)[:3, 3])
+    return q[0] if p.ndim == 1 else q
+
+
+def poses4_flange_to_tool(poses4, tool_frame=None) -> np.ndarray:
+    """
+    Convertit des poses de la bride [x, y, z, rz] en poses de la pointe de l'outil (TCP), dans le
+    même repère : TCP = bride + Rz(rz) @ t_outil. rz ne change pas (même shape en sortie).
+    """
+    return _decaler_outil(poses4, tool_frame, 1.0)
+
+
+def poses4_tool_to_flange(poses4, tool_frame=None) -> np.ndarray:
+    """Convertit des poses de la pointe de l'outil en poses de la bride : inverse de poses4_flange_to_tool."""
+    return _decaler_outil(poses4, tool_frame, -1.0)
