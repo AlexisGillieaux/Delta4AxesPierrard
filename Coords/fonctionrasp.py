@@ -18,6 +18,7 @@ __all__ = [
     "getposition",
     "creer_repere_utilisateur",
     "utiliser_repere",
+    "repere_actif",
     "mouvementJoint",
     "mouvement_point_joint",
     "mouvementLineaire",
@@ -196,13 +197,13 @@ def fin_communication(
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
 
 
-def _envoyer_commande_teensy(
+def _interroger_teensy(
     commande: str,
-    reponse_attendue: str,
     port: str,
     baudrate: int,
     timeout_s: float,
-) -> bool:
+) -> str:
+    """Envoie une commande et retourne la réponse du Teensy, qui n'est ni vide ni une erreur."""
     if not isinstance(port, str) or not port.strip():
         raise ValueError("Indiquez le port série UART, par exemple /dev/serial0.")
     if isinstance(baudrate, bool) or not isinstance(baudrate, int) or baudrate <= 0:
@@ -236,13 +237,24 @@ def _envoyer_commande_teensy(
     except serial.SerialException as erreur:
         raise RuntimeError(f"Impossible d'utiliser le port UART {port} : {erreur}") from erreur
 
-    if reponse == reponse_attendue:
-        return True
     if reponse.startswith("ERROR"):
         raise RuntimeError(f"Le Teensy a refusé la commande : {reponse}")
-    if reponse:
+    if not reponse:
+        raise TimeoutError(f"Aucune confirmation du Teensy pour la commande {commande}.")
+    return reponse
+
+
+def _envoyer_commande_teensy(
+    commande: str,
+    reponse_attendue: str,
+    port: str,
+    baudrate: int,
+    timeout_s: float,
+) -> bool:
+    reponse = _interroger_teensy(commande, port, baudrate, timeout_s)
+    if reponse != reponse_attendue:
         raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
-    raise TimeoutError(f"Aucune confirmation du Teensy pour la commande {commande}.")
+    return True
 
 
 def homing(
@@ -322,7 +334,7 @@ def getposition(
 
     repere : "robot", "utilisateur", ou None pour le repère actif (voir utiliser_repere).
     """
-    user_frame = _repere_choisi(repere)
+    user_frame = _repere_choisi(repere, port, baudrate, timeout_s)
     if not isinstance(port, str) or not port.strip():
         raise ValueError("Indiquez le port série UART, par exemple /dev/serial0.")
     if isinstance(baudrate, bool) or not isinstance(baudrate, int) or baudrate <= 0:
@@ -385,32 +397,53 @@ def getposition(
 #
 # Repère robot : celui par défaut, centré sur la base. Repère utilisateur : calculé à partir de
 # 2 points donnés (origine et direction X), Z vertical vers le haut, Y perpendiculaire à X.
-# Chaque programme commence dans le repère robot. Le Teensy ne connaît que des angles : il n'est
-# pas concerné.
+# C'est le Teensy qui garde le repère et qui sait lequel est actif : les programmes suivants les
+# retrouvent, jusqu'au redémarrage du Teensy (repère robot). La conversion se fait ici.
 # ---------------------------------------------------------------------------
 
-_repere_utilisateur = None  # RigidTransform, rempli par creer_repere_utilisateur()
-_repere_actif = "robot"
+
+def _lire_repere(port: str, baudrate: int, timeout_s: float) -> tuple[str, list[float] | None]:
+    """Demande au Teensy le repère actif et la pose [x, y, z, rz] du repère utilisateur (ou None)."""
+    reponse = _interroger_teensy("GET_FRAME", port, baudrate, timeout_s)
+    noms = {"ROBOT": "robot", "USER": "utilisateur"}
+    elements = reponse.split()
+    try:
+        if len(elements) not in (2, 6) or elements[0] != "FRAME":
+            raise ValueError
+        actif = noms[elements[1]]
+        pose = [float(element) for element in elements[2:]] or None
+        if not all(map(math.isfinite, pose or [])) or (actif == "utilisateur" and pose is None):
+            raise ValueError
+    except (KeyError, ValueError) as erreur:
+        # Surtout pas de retour silencieux au repère robot : le robot irait ailleurs
+        raise RuntimeError(f"Repère invalide reçu du Teensy : {reponse}") from erreur
+    return actif, pose
 
 
-def _repere_choisi(repere: str | None):
+def _repere_choisi(repere: str | None, port: str, baudrate: int, timeout_s: float):
     """Le repère utilisateur à appliquer (RigidTransform), ou None pour le repère robot."""
-    if repere is None:
-        repere = _repere_actif
-    if repere not in ("robot", "utilisateur"):
+    if repere not in (None, "robot", "utilisateur"):
         raise ValueError('Le repère doit être "robot" ou "utilisateur".')
     if repere == "robot":
         return None
-    if _repere_utilisateur is None:
+    actif, pose = _lire_repere(port, baudrate, timeout_s)
+    if (repere or actif) == "robot":
+        return None
+    if pose is None:
         raise RuntimeError("Aucun repère utilisateur : le créer avec creer_repere_utilisateur().")
-    return _repere_utilisateur
+    return trajectoires4Axes.tf.user_frame_from_pose(pose)
 
 
 def _vers_repere_robot(
-    depart: Iterable[float], arrivee: Iterable[float], repere: str | None
+    depart: Iterable[float],
+    arrivee: Iterable[float],
+    repere: str | None,
+    port: str,
+    baudrate: int,
+    timeout_s: float,
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Convertit le départ et l'arrivée d'un mouvement dans le repère robot, et vérifie leur x, y."""
-    user_frame = _repere_choisi(repere)
+    user_frame = _repere_choisi(repere, port, baudrate, timeout_s)
     if user_frame is not None:
         vers_robot = trajectoires4Axes.tf.poses4_user_to_base
         voulue = tuple(arrivee)
@@ -426,36 +459,58 @@ def _texte_xyz(pose: Iterable[float]) -> str:
     return "(" + ", ".join(f"{valeur:.1f}" for valeur in tuple(pose)[:3]) + ")"
 
 
-def creer_repere_utilisateur(origine: Iterable[float], point_x: Iterable[float]) -> bool:
+def creer_repere_utilisateur(
+    origine: Iterable[float],
+    point_x: Iterable[float],
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> bool:
     """Crée le repère utilisateur à partir de 2 points, sans aucun mouvement du robot.
 
     origine : origine du repère ; point_x : un point sur son axe X, côté positif (seule sa
     direction compte, pas sa distance ni sa hauteur). Ce sont des positions [x, y, z] dans le
-    repère ROBOT. Les mouvements suivants du programme utilisent ce repère.
+    repère ROBOT. Le Teensy garde ce repère : les mouvements suivants l'utilisent, même dans un
+    autre programme.
     """
-    global _repere_utilisateur, _repere_actif
-
     tf = trajectoires4Axes.tf
-    _repere_utilisateur = tf.calibrate_user_frame_2points(tuple(origine), tuple(point_x))
-    _repere_actif = "utilisateur"
-    o, x = tf.poses4_user_to_base([[0, 0, 0], [1, 0, 0]], _repere_utilisateur)
+    user_frame = tf.calibrate_user_frame_2points(tuple(origine), tuple(point_x))
+    o, x = tf.poses4_user_to_base([[0, 0, 0], [1, 0, 0]], user_frame)
+    rz = math.degrees(math.atan2(x[1] - o[1], x[0] - o[0]))
+    arguments = " ".join(format(valeur, ".15g") for valeur in (*o, rz))
+    _envoyer_commande_teensy(f"SET_FRAME {arguments}", "FRAME_SET", port, baudrate, timeout_s)
     print(
-        f"Repère utilisateur créé et actif : origine {_texte_xyz(o)} dans le repère robot, "
-        f"axe X tourné de {math.degrees(math.atan2(x[1] - o[1], x[0] - o[0])):.1f}° par rapport à celui du robot."
+        f"Repère utilisateur gardé par le Teensy et actif : origine {_texte_xyz(o)} dans le repère "
+        f"robot, axe X tourné de {rz:.1f}° par rapport à celui du robot."
     )
     return True
 
 
-def utiliser_repere(repere: str) -> bool:
-    """Choisit le repère des prochains mouvements et de getposition() : "robot" ou "utilisateur"."""
-    global _repere_actif
+def utiliser_repere(
+    repere: str,
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> bool:
+    """Choisit le repère des prochains mouvements et de getposition() : "robot" ou "utilisateur".
 
-    if repere is None:
+    Le Teensy garde ce choix, même pour un autre programme.
+    """
+    noms = {"robot": "ROBOT", "utilisateur": "USER"}
+    if repere not in noms:
         raise ValueError('Le repère doit être "robot" ou "utilisateur".')
-    _repere_choisi(repere)  # erreur si le nom est inconnu ou si le repère n'est pas créé
-    _repere_actif = repere
+    _envoyer_commande_teensy(f"USE_FRAME {noms[repere]}", "FRAME_USED", port, baudrate, timeout_s)
     print(f"Repère actif : {repere}.")
     return True
+
+
+def repere_actif(
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> str:
+    """Demande au Teensy le repère actif : "robot" ou "utilisateur"."""
+    return _lire_repere(port, baudrate, timeout_s)[0]
 
 
 def _verifier_limite_xy(point: Iterable[float], nom: str) -> tuple[float, ...]:
@@ -496,7 +551,7 @@ def mouvementJoint(
 
     depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None.
     """
-    depart, arrivee = _vers_repere_robot(depart, arrivee, repere)
+    depart, arrivee = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s)
 
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")
@@ -562,7 +617,7 @@ def mouvementLineaire(
 
     depart et arrivee sont dans le repère "robot", "utilisateur", ou actif si repere vaut None.
     """
-    depart, arrivee = _vers_repere_robot(depart, arrivee, repere)
+    depart, arrivee = _vers_repere_robot(depart, arrivee, repere, port, baudrate, timeout_s)
 
     if not protocole_raspberry_teensy(port, baudrate, timeout_s):
         raise RuntimeError("Le Teensy n'est pas prêt pour la communication.")

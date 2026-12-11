@@ -49,6 +49,14 @@
  *                            plus haut que ARRET_Z_MAX_MM. Un mouvement qui échoue ou qu'on arrête
  *                            annule la coupure. Ensuite le robot reste hors couple : HOMING (start()
  *                            du Raspberry) ou on (PC) le remet sous couple.
+ *   SET_FRAME x y z rz    -> FRAME_SET : garde le repère utilisateur (origine en mm dans le repère
+ *                            robot, rz = angle de son axe X en degrés, Z vertical) et le rend actif
+ *   USE_FRAME ROBOT | USER -> FRAME_USED : choisit le repère actif ; ERROR_USE_FRAME si le repère
+ *                            utilisateur n'a pas été donné
+ *   GET_FRAME             -> FRAME ROBOT | FRAME USER, suivi de x y z rz si le repère utilisateur est
+ *                            connu. Le Teensy garde le repère pour les programmes du Raspberry, qui
+ *                            font eux-mêmes la conversion : matrices, SET_HOMING et GETPOSITION restent
+ *                            dans le repère robot. Redémarrage du Teensy : repère robot, rien de gardé.
  *   autre ligne           (rien) : ignorée (ex. invite "login:" de la console du Raspberry)
  *
  * Commandes du PC seulement (moniteur série, majuscules ou minuscules) :
@@ -235,6 +243,11 @@ Source attenteFinSource = Source::RASPBERRY;
 bool offEnAttente = false;                      // off tapé, oui attendu
 uint32_t offDemandeMs = 0;
 
+/* Repère utilisateur, gardé entre deux programmes du Raspberry (SET_FRAME, USE_FRAME, GET_FRAME) */
+double repereUtilisateur[4] = {};               // x, y, z de l'origine (mm), rz de l'axe X (degrés)
+bool repereConnu = false;                       // SET_FRAME reçu depuis le démarrage
+bool repereUtilisateurActif = false;            // false : repère robot
+
 double homingDeg[NB_AXES] = {HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2]};   // pose visée par HOMING
 
 bool affichageContinu = false;                  // commande live du PC
@@ -409,6 +422,16 @@ bool dansCadre(const double p[3])
         }
     }
     return true;
+}
+
+/* Position du repère robot vers le repère utilisateur (mm) */
+void versRepereUtilisateur(const double p[3], double u[3])
+{
+    const double c = cos(repereUtilisateur[3] * DEG_TO_RAD), s = sin(repereUtilisateur[3] * DEG_TO_RAD);
+    const double dx = p[0] - repereUtilisateur[0], dy = p[1] - repereUtilisateur[1];
+    u[0] = c * dx + s * dy;
+    u[1] = -s * dx + c * dy;
+    u[2] = p[2] - repereUtilisateur[2];
 }
 
 double angleDe(size_t axe, int32_t pas)
@@ -754,6 +777,13 @@ void journalExtremites()
             a1[2]);
     if (directe(a0, p0) && directe(a1, p1)) {
         journal("   Bride (%.1f, %.1f, %.1f) -> (%.1f, %.1f, %.1f) mm", p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+        if (repereUtilisateurActif) {
+            double u0[3], u1[3];
+            versRepereUtilisateur(p0, u0);
+            versRepereUtilisateur(p1, u1);
+            journal("   Repere utilisateur (%.1f, %.1f, %.1f) -> (%.1f, %.1f, %.1f) mm", u0[0], u0[1], u0[2], u1[0],
+                    u1[1], u1[2]);
+        }
     }
 }
 
@@ -1131,24 +1161,30 @@ void lancerHoming(Source source)
     accepterMatrice(source);
 }
 
+/* Lit exactement n nombres finis séparés par des espaces */
+bool lireNombres(const char *texte, double v[], int n)
+{
+    for (int k = 0; k < n; k++) {
+        char *fin;
+        v[k] = strtod(texte, &fin);
+        if (fin == texte || (*fin != ' ' && *fin != '\0') || !isfinite(v[k])) {
+            return false;
+        }
+        texte = fin;
+    }
+    while (*texte == ' ') {
+        texte++;
+    }
+    return *texte == '\0';
+}
+
 /* SET_HOMING x y z alpha (arguments : le texte après le mot SET_HOMING) : pose visée par les
    prochains HOMING. Rien ne bouge ; une pose refusée laisse l'ancienne en place. */
 void commandeSetHoming(Source source, const char *arguments)
 {
     journal("%s -> Teensy : SET_HOMING%s", nomSource(source), arguments);
     double v[4];                                // x, y, z (mm), alpha (degrés)
-    const char *curseur = arguments;
-    bool lu = true;
-    for (int k = 0; k < 4 && lu; k++) {
-        char *fin;
-        v[k] = strtod(curseur, &fin);
-        lu = fin != curseur && (*fin == ' ' || *fin == '\0') && isfinite(v[k]);
-        curseur = fin;
-    }
-    while (*curseur == ' ') {
-        curseur++;
-    }
-    if (!lu || *curseur != '\0') {
+    if (!lireNombres(arguments, v, 4)) {
         repondre(source, "ERROR_SET_HOMING (4 nombres attendus : SET_HOMING x y z alpha)");
         return;
     }
@@ -1184,6 +1220,52 @@ void commandeSetHoming(Source source, const char *arguments)
     if (v[3] != 0.0) {
         journal("   (alpha = %.2f deg ignore : axe 4 = servo Dynamixel, pas encore pilote)", v[3]);
     }
+}
+
+/* ------------------------- Repère utilisateur ------------------------- */
+
+/* SET_FRAME x y z rz : repère utilisateur gardé et actif. Rien ne bouge. */
+void commandeSetFrame(Source source, const char *arguments)
+{
+    journal("%s -> Teensy : SET_FRAME%s", nomSource(source), arguments);
+    double v[4];
+    if (!lireNombres(arguments, v, 4)) {
+        repondre(source, "ERROR_SET_FRAME (4 nombres attendus : SET_FRAME x y z rz)");
+        return;
+    }
+    memcpy(repereUtilisateur, v, sizeof(repereUtilisateur));
+    repereConnu = true;
+    repereUtilisateurActif = true;
+    repondre(source, "FRAME_SET");
+}
+
+/* USE_FRAME ROBOT ou USE_FRAME USER */
+void commandeUseFrame(Source source, const char *nom)
+{
+    journal("%s -> Teensy : USE_FRAME %s", nomSource(source), nom);
+    const bool utilisateur = strcmp(nom, "USER") == 0;
+    if (!utilisateur && strcmp(nom, "ROBOT") != 0) {
+        repondre(source, "ERROR_USE_FRAME (ROBOT ou USER attendu)");
+    } else if (utilisateur && !repereConnu) {
+        repondre(source, "ERROR_USE_FRAME (aucun repere utilisateur depuis le demarrage du Teensy : creer_repere_utilisateur())");
+    } else {
+        repereUtilisateurActif = utilisateur;
+        repondre(source, "FRAME_USED");
+    }
+}
+
+void commandeGetFrame(Source source)
+{
+    journal("%s -> Teensy : GET_FRAME", nomSource(source));
+    const char *actif = repereUtilisateurActif ? "USER" : "ROBOT";
+    char message[192];
+    if (repereConnu) {
+        snprintf(message, sizeof(message), "FRAME %s %.6f %.6f %.6f %.6f", actif, repereUtilisateur[0],
+                 repereUtilisateur[1], repereUtilisateur[2], repereUtilisateur[3]);
+    } else {
+        snprintf(message, sizeof(message), "FRAME %s", actif);
+    }
+    repondre(source, message);
 }
 
 /* ------------------------- Pince ------------------------- */
@@ -1229,6 +1311,13 @@ void afficherEtat()
     journal("Etat : %s%s%s ; mouvement %s ; %u en file%s%s", nom, raison[0] ? " : " : "", raison,
             enMouvement() ? "en cours" : "aucun", (unsigned)fileTaille, erreurASignaler[0] ? " ; a signaler : " : "",
             erreurASignaler);
+    if (repereConnu) {
+        journal("   Repere actif : %s (utilisateur : origine %.1f %.1f %.1f mm, axe X a %.1f deg)",
+                repereUtilisateurActif ? "UTILISATEUR" : "ROBOT", repereUtilisateur[0], repereUtilisateur[1],
+                repereUtilisateur[2], repereUtilisateur[3]);
+    } else {
+        journal("   Repere actif : ROBOT (pas de repere utilisateur)");
+    }
     int32_t pos[4];
     if (pasParTour[0] > 0 && bus.lirePositions(ADRESSES, NB_AXES, pos)) {
         double angle[3], p[3];
@@ -1291,9 +1380,14 @@ bool afficherPose()
         journal("POS : lecture impossible (%s)", erreurBus());
         return false;
     }
-    char bride[64];
+    char bride[128];
     if (directe(angle, p)) {
-        snprintf(bride, sizeof(bride), "x %+6.1f  y %+6.1f  z %+6.1f mm", p[0], p[1], p[2]);
+        const int n = snprintf(bride, sizeof(bride), "x %+6.1f  y %+6.1f  z %+6.1f mm", p[0], p[1], p[2]);
+        if (repereUtilisateurActif) {
+            double u[3];
+            versRepereUtilisateur(p, u);
+            snprintf(bride + n, sizeof(bride) - n, " | utilisateur x %+6.1f  y %+6.1f  z %+6.1f mm", u[0], u[1], u[2]);
+        }
     } else {
         snprintf(bride, sizeof(bride), "configuration impossible (zero ?)");
     }
@@ -1625,6 +1719,12 @@ void traiterLigne(Source source, char *texte)
         commandeSetHoming(source, texte + 10);
     } else if (strcmp(texte, "GETPOSITION") == 0) {
         commandeGetPosition(source);
+    } else if (strncmp(texte, "SET_FRAME", 9) == 0 && (texte[9] == ' ' || texte[9] == '\0')) {
+        commandeSetFrame(source, texte + 9);
+    } else if (strncmp(texte, "USE_FRAME ", 10) == 0) {
+        commandeUseFrame(source, texte + 10);
+    } else if (strcmp(texte, "GET_FRAME") == 0) {
+        commandeGetFrame(source);
     } else if (strcmp(texte, "WAIT_MOTION") == 0) {
         commandeWaitMotion(source);
     } else if (strcmp(texte, "STOP_AFTER_MOVE") == 0) {
