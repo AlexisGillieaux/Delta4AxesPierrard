@@ -1094,7 +1094,6 @@ def stop() -> bool:
     if not homing():
         return False
  
-    attendre_fin_mouvement()
     depart = getposition(repere="robot")
     mouvement_effectue = mouvementLineaire(
         depart=depart,

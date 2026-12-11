@@ -25,14 +25,23 @@ class AllerATests(unittest.TestCase):
 
 class ZoneTests(unittest.TestCase):
     def test_preflight_rejects_pose_outside_z_limits(self) -> None:
-        for z in (-490.1, -299.9):
+        for z in (tests._Z_MIN_MM - 0.1, tests._Z_MAX_MM + 0.1):
             with self.subTest(z=z), self.assertRaisesRegex(ValueError, "z ="):
                 tests._verifier_zone(((0, 0, z, 0),), repere="robot")
 
     def test_preflight_accepts_inclusive_z_limits(self) -> None:
         self.assertEqual(
-            tests._verifier_zone(((0, 0, -490, 0), (0, 0, -300, 0)), repere="robot"),
-            [(0.0, 0.0, -490.0, 0.0), (0.0, 0.0, -300.0, 0.0)],
+            tests._verifier_zone(
+                (
+                    (0, 0, tests._Z_MIN_MM, 0),
+                    (0, 0, tests._Z_MAX_MM, 0),
+                ),
+                repere="robot",
+            ),
+            [
+                (0.0, 0.0, tests._Z_MIN_MM, 0.0),
+                (0.0, 0.0, tests._Z_MAX_MM, 0.0),
+            ],
         )
 
 
