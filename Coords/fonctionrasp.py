@@ -396,9 +396,10 @@ def getposition(
  
  
 def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
-    elements = reponse.split()
-    if not elements:
+    """POSITION x y z θ4 -> (x, y, z, rz). Un ancien Teensy (POSITION x y z) donne rz = 0."""
+    if not reponse:
         raise TimeoutError("Aucune position reçue du Teensy.")
+    elements = reponse.split()
     if elements[0] != "POSITION" or len(elements) not in (4, 5):
         if reponse:
             raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
@@ -412,11 +413,15 @@ def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
             if len(elements) == 5
             else 0.0,
         )
+        valeurs = [float(element) for element in elements[1:]]
     except ValueError as erreur:
         raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
     if not all(math.isfinite(valeur) for valeur in position):
         raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
-    return position
+    if len(valeurs) == 3:
+        return valeurs[0], valeurs[1], valeurs[2], 0.0
+    rz = float(trajectoires4Axes.tf.axe4_direct(valeurs[3]))
+    return valeurs[0], valeurs[1], valeurs[2], rz
 
 
 # ---------------------------------------------------------------------------
@@ -758,8 +763,6 @@ def _commander_pince(port: str, action: str, pourcentage: int, timeout_s: float)
     ):
         raise ValueError("Le délai d'attente doit être un nombre positif et fini.")
  
-    # Le robot doit être arrivé : les mouvements rendent la main dès leur lancement
-    attendre_fin_mouvement()
     # Le robot doit être arrivé : les mouvements rendent la main dès leur lancement
     attendre_fin_mouvement()
     if not protocole_raspberry_teensy(port, 115200, timeout_s):
