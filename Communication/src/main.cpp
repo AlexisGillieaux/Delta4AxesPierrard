@@ -18,7 +18,8 @@
  *   TYPE JOINT | TYPE LINEAIRE  (rien) : type du mouvement, avant START_MATRIX
  *   START_MATRIX          (rien)
  *   a1 a2 a3 a4 duree_ms  (rien) : angles moteurs en CENTIÈMES de degré (θ = 0 bras
- *                         horizontal, θ > 0 vers le bas), duree_ms = pas de temps (le même partout)
+ *                         horizontal, θ > 0 vers le bas ; a4 = θ4, rotation du plateau, servo
+ *                         Dynamixel), duree_ms = pas de temps (le même partout)
  *   END_MATRIX            -> MATRIX_DONE : mouvement lancé, ou mis en file si un autre est en cours
  *                            ERROR_... : refusé, la raison est dans le message
  *                         JOINT : les variateurs ne font que départ -> arrivée (un trapèze par
@@ -37,13 +38,13 @@
  *                            Teensy fabrique lui-même la liste de points, qui passe par les mêmes
  *                            vérifications qu'une matrice reçue, et attend comme elle son tour
  *                            dans la file si un mouvement est en cours.
- *   SET_HOMING x y z alpha -> HOMING_SET ou ERROR_SET_HOMING : nouvelle pose de homing, en mm dans
- *                            le repère de la base (alpha : axe 4, pas encore piloté, ignoré). Rien
- *                            ne bouge. Oubliée au redémarrage du Teensy (retour à HOMING_DEG).
- *   GETPOSITION           -> POSITION x y z : position de la bride à cet instant (mm, repère de la
- *                            base), calculée avec les positions lues dans les variateurs. Possible
- *                            aussi pendant un mouvement ou hors couple. ERROR_GETPOSITION si un
- *                            variateur ne répond pas.
+ *   SET_HOMING x y z t4   -> HOMING_SET ou ERROR_SET_HOMING : nouvelle pose de homing, en mm dans
+ *                            le repère de la base, t4 = θ4 en degrés. Rien ne bouge. Oubliée au
+ *                            redémarrage du Teensy (retour à HOMING_DEG et HOMING_AXE4_DEG).
+ *   GETPOSITION           -> POSITION x y z t4 : position de la bride à cet instant (mm, repère de
+ *                            la base), calculée avec les positions lues dans les variateurs, et θ4
+ *                            (degrés) lu dans le servo de rotation. Possible aussi pendant un
+ *                            mouvement ou hors couple. ERROR_GETPOSITION si un variateur ne répond pas.
  *   WAIT_MOTION           -> MOTION_DONE, envoyé seulement quand le mouvement en cours et la file
  *                            sont finis (tout de suite si rien ne bouge) ; ERROR ... si un mouvement
  *                            a échoué ou si le robot n'est plus prêt
@@ -110,8 +111,7 @@
 
 /* Axes 1 à 3 = bras, variateurs A6-RS (bus RS485, bibliothèque A6RS). Le 4e axe (rotation
    du plateau) et la pince sont des servos DYNAMIXEL XC330-M181-T, chacun sur son bus TTL
-   (protocole 2.0, 4096 pas par tour). La pince est pilotée (voir PINCE plus bas) ; le 4e axe
-   pas encore : la 4e colonne de la matrice (θ4) est ignorée. */
+   (protocole 2.0, 4096 pas par tour) : voir AXE 4 et PINCE plus bas. */
 constexpr size_t NB_AXES = 3;
 const uint8_t ADRESSES[NB_AXES] = {1, 2, 3};                     // C0A.00 de chaque variateur
 const int32_t ZERO_PAS[NB_AXES] = {5000, 5000, 5000};            // position à θ = 0 (bras horizontal)
@@ -160,17 +160,41 @@ constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
    deux angles ci-dessous. */
 constexpr uint8_t PINCE_OE = 30;
 constexpr uint32_t PINCE_DEBIT = 57600;
-constexpr double ANGLE_PINCE_OUVERTE_DEG = NAN; // À MESURER avec test_dynamixel (a, +, -) : grande
-constexpr double ANGLE_PINCE_FERMEE_DEG = NAN;  // ouverte, et fermée SANS pièce. NAN : OPEN/CLOSE refusés
+constexpr double ANGLE_PINCE_OUVERTE_DEG = 230.0; // mesuré avec test_dynamixel : grande ouverte
+constexpr double ANGLE_PINCE_FERMEE_DEG = 190.0;  // mesuré : fermée SANS pièce (NAN : OPEN/CLOSE refusés)
 constexpr double FORCE_PINCE_POURCENT = 70.0;   // force de serrage (100 % : risque de chauffe)
 constexpr uint32_t VITESSE_PINCE = 100;         // x 0,229 tr/min = 137°/s
 constexpr uint32_t ACCELERATION_PINCE = 50;     // x 214,6 tr/min²
 constexpr uint32_t PINCE_IMMOBILE_MS = 200;     // arrêtée avant sa consigne : elle serre la pièce
 constexpr uint32_t PINCE_DUREE_MAX_MS = 1500;   // la réponse part avant les 2 s d'attente du Raspberry
 
+/* AXE 4 (rotation du plateau) : servo DYNAMIXEL XC330 sur Serial8 (RX8 broche 34, TX8 broche 35),
+   sens du bus par la broche OE 36. Réglages d'usine : ID 1, 57600 bauds. θ4 (4e colonne des
+   matrices, en degrés moteur : θ4 = rz tant que RAPPORT_AXE4 = 1 dans delta_transform.py) donne
+   l'angle du servo AXE4_ZERO_SERVO_DEG + AXE4_SENS * θ4. Servo en mode 3 (position, un tour) avec
+   un profil en TEMPS : pendant un mouvement, le Teensy lui envoie toutes les AXE4_PERIODE_MS la
+   position prévue AXE4_AVANCE_MS plus tard, à atteindre en AXE4_AVANCE_MS. Il tourne donc en
+   même temps que les bras, en suivant les points reçus. */
+constexpr uint8_t AXE4_OE = 36;
+constexpr uint32_t AXE4_DEBIT = 57600;
+constexpr double AXE4_ZERO_SERVO_DEG = 180.0;   // angle du servo (test_dynamixel : rot, a 180) à θ4 = 0. À VÉRIFIER
+constexpr int8_t AXE4_SENS = 1;                 // +1 : θ4 > 0 fait monter l'angle du servo. À VÉRIFIER
+constexpr double AXE4_MIN_DEG = -170.0;         // butées logicielles de θ4 (câble de la pince)
+constexpr double AXE4_MAX_DEG = 170.0;
+constexpr double AXE4_VITESSE_MAX_DEG_S = 180.0;   // vitesse max de θ4 dans une matrice
+constexpr double AXE4_ECART_DEPART_DEG = 1.0;   // matrice refusée si θ4 part de plus loin
+constexpr double HOMING_AXE4_DEG = 0.0;         // θ4 du homing (SET_HOMING le remplace)
+constexpr uint32_t AXE4_PERIODE_MS = 20;
+constexpr uint32_t AXE4_AVANCE_MS = 100;        // une pause du Teensy plus courte ne l'arrête pas
+constexpr uint8_t AXE4_ECHECS_MAX = 5;          // envois ratés de suite : mouvement arrêté
+constexpr size_t AXE4_POINTS = 101;             // points de θ4 gardés par mouvement (en file aussi)
+static_assert(AXE4_ZERO_SERVO_DEG - AXE4_MAX_DEG >= 0.0 && AXE4_ZERO_SERVO_DEG + AXE4_MAX_DEG < 360.0
+                  && AXE4_ZERO_SERVO_DEG + AXE4_MIN_DEG >= 0.0 && AXE4_ZERO_SERVO_DEG - AXE4_MIN_DEG < 360.0,
+              "les butees de l'axe 4 doivent rester dans le tour du servo (0 a 360 deg)");
+
 /* STOP_AFTER_MOVE : pas de coupure du couple si le plateau s'arrête plus haut (il tomberait).
-   stop() de fonctionrasp.py coupe à z = -460 */
-constexpr double ARRET_Z_MAX_MM = -450.0;
+   stop() de fonctionrasp.py s'arrête à z = -395 : avec la pince montée, c'est la hauteur de repos */
+constexpr double ARRET_Z_MAX_MM = -390.0;
 
 constexpr uint32_t PERIODE_LIVE_MS = 200;       // affichage en continu sur le PC (5 lignes/s)
 
@@ -219,7 +243,23 @@ int32_t pasParTour[NB_AXES] = {};               // C00.02 de chaque variateur
 uint32_t dernierControleMs = 0;
 uint32_t derniereRepriseMs = 0;
 
-A6RSMouvement file[FILE_MAX];                   // mouvements reçus pendant un autre
+/* θ4 d'un mouvement : AXE4_POINTS au plus, régulièrement espacés dans le temps */
+struct ProfilAxe4 {
+    bool bouge = false;                         // θ4 change pendant le mouvement
+    size_t n = 1;
+    double pasMs = 0.0;                         // temps entre deux points
+    int32_t centiemes[AXE4_POINTS] = {};        // θ4 en centièmes de degré
+    double finDeg() const { return centiemes[n - 1] / 100.0; }
+};
+
+/* Un mouvement complet : les 3 bras (variateurs) et θ4 (servo) */
+struct Mouvement {
+    A6RSMouvement bras;
+    bool brasBougent = true;                    // false : rotation seule, rien à lancer aux variateurs
+    ProfilAxe4 axe4;
+};
+
+Mouvement file[FILE_MAX];                       // mouvements reçus pendant un autre
 size_t fileDebut = 0;
 size_t fileTaille = 0;
 
@@ -227,6 +267,7 @@ enum class Source : uint8_t { RASPBERRY, PC };
 
 /* Matrice en cours de réception, en impulsions : positions[p * NB_AXES + axe] */
 DMAMEM int32_t positions[MAX_POINTS * NB_AXES];
+DMAMEM int32_t theta4[MAX_POINTS];              // 4e colonne : θ4 en centièmes de degré
 struct Reception {
     bool active = false;
     Source source = Source::RASPBERRY;
@@ -236,7 +277,6 @@ struct Reception {
     int32_t pasMs = 0;
     char erreur[128] = "";                      // première erreur ("" : aucune)
     uint32_t derniereLigneMs = 0;
-    bool axe4Ignore = false;
 };
 Reception rx;
 bool typeEnAttente = false;                     // ligne TYPE reçue, START_MATRIX attendu
@@ -268,6 +308,22 @@ bool repereConnu = false;                       // SET_FRAME reçu depuis le dé
 bool repereUtilisateurActif = false;            // false : repère robot
 
 double homingDeg[NB_AXES] = {HOMING_DEG[0], HOMING_DEG[1], HOMING_DEG[2]};   // pose visée par HOMING
+double homingAxe4Deg = HOMING_AXE4_DEG;
+
+Dynamixel axe4Dxl(Serial8, AXE4_OE);
+struct EtatAxe4 {
+    bool pret = false;                          // trouvé et réglé (mode 3, profil en temps), sous couple
+    char raison[96] = "pas encore cherche";
+    double consigneDeg = 0.0;                   // dernier θ4 envoyé (ou lu au réglage)
+    bool actif = false;                         // rotation en cours, suivie par suivreAxe4()
+    ProfilAxe4 profil;                          // θ4 du mouvement en cours (ou du dernier)
+    uint32_t debutUs = 0;                       // départ du mouvement (celui des bras)
+    uint32_t dernierEnvoiMs = 0;
+    bool premierEnvoi = false;
+    bool dernierEnvoye = false;                 // la position finale est envoyée : il arrive
+    uint8_t echecs = 0;                         // envois ratés de suite
+};
+EtatAxe4 axe4;
 
 Dynamixel pinceDxl(Serial7, PINCE_OE);
 struct EtatPince {
@@ -473,11 +529,128 @@ double angleDe(size_t axe, int32_t pas)
     return A6RSPlanif::angleDepuisImpulsions(pas, ZERO_PAS[axe], SENS[axe], pasParTour[axe]);
 }
 
+/* ------------------------- Axe 4 (servo de rotation) ------------------------- */
+
+/* Angle du servo (pas, 4096 par tour) <-> θ4 (degrés) */
+double degAxe4(uint32_t pas)
+{
+    return AXE4_SENS * ((int32_t)pas * 360.0 / 4096.0 - AXE4_ZERO_SERVO_DEG);
+}
+
+uint32_t pasAxe4(double deg)
+{
+    return (uint32_t)constrain(lround((AXE4_ZERO_SERVO_DEG + AXE4_SENS * deg) * 4096.0 / 360.0), 0L, 4095L);
+}
+
+/* Trouve le servo et le règle : mode 3, profil en temps, puis couple (en tenant sa position).
+   Mode et profil ne se changent que couple coupé : s'il le faut, le couple est coupé un instant
+   (axe vertical, sans poids à tenir : rien ne tombe). */
+bool preparerAxe4()
+{
+    uint16_t modele;
+    uint32_t mode, pilotage, couple, position;
+    if (!axe4Dxl.ping(modele) || !axe4Dxl.lire(DXL::MODE, 1, mode) || !axe4Dxl.lire(DXL::PILOTAGE, 1, pilotage)
+        || !axe4Dxl.lire(DXL::COUPLE, 1, couple)) {
+        snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
+        return axe4.pret = false;
+    }
+    if ((mode != 3 || !(pilotage & 4)) && couple) {
+        if (!axe4Dxl.ecrire(DXL::COUPLE, 1, 0)) {
+            snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
+            return axe4.pret = false;
+        }
+        couple = 0;
+        journal("Axe 4 : couple coupe un instant pour le regler (mode %lu -> 3, profil en temps)", (unsigned long)mode);
+    }
+    if ((mode != 3 && !axe4Dxl.ecrire(DXL::MODE, 1, 3))
+        || (!(pilotage & 4) && !axe4Dxl.ecrire(DXL::PILOTAGE, 1, pilotage | 4))
+        || !axe4Dxl.ecrire(DXL::ACCELERATION, 4, 0)          // profil en temps : vitesse constante
+        || !axe4Dxl.ecrire(DXL::VITESSE, 4, AXE4_AVANCE_MS)  // profil en temps : durée (ms)
+        || !axe4Dxl.lire(DXL::POSITION, 4, position)
+        || (!couple && !(axe4Dxl.ecrire(DXL::CONSIGNE, 4, position) && axe4Dxl.ecrire(DXL::COUPLE, 1, 1)))) {
+        snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
+        return axe4.pret = false;
+    }
+    axe4.raison[0] = '\0';
+    axe4.consigneDeg = degAxe4(position);
+    journal("Axe 4 pret : ID %u, modele %u, theta4 = %.2f deg (servo a %.1f deg)", axe4Dxl.id, modele,
+            axe4.consigneDeg, (int32_t)position * 360.0 / 4096.0);
+    if (axe4.consigneDeg < AXE4_MIN_DEG || axe4.consigneDeg > AXE4_MAX_DEG) {
+        journal("   ATTENTION : theta4 hors des butees [%.0f, %.0f] : HOMING le ramene", AXE4_MIN_DEG, AXE4_MAX_DEG);
+    }
+    return axe4.pret = true;
+}
+
+/* θ4 à cet instant, lu dans le servo */
+bool lireAxe4(double &deg)
+{
+    uint32_t position;
+    if (!axe4.pret || !axe4Dxl.lire(DXL::POSITION, 4, position)) {
+        return false;
+    }
+    deg = degAxe4(position);
+    return true;
+}
+
+/* θ4 du profil à l'instant t (ms depuis le départ), en ligne droite entre deux points */
+double angleAxe4A(const ProfilAxe4 &p, double t)
+{
+    if (p.n < 2 || t <= 0.0) {
+        return p.centiemes[0] / 100.0;
+    }
+    const double x = t / p.pasMs;
+    const size_t k = (size_t)x;
+    if (k >= p.n - 1) {
+        return p.finDeg();
+    }
+    return (p.centiemes[k] + (x - k) * (p.centiemes[k + 1] - p.centiemes[k])) / 100.0;
+}
+
+/* Une consigne au servo ; false si elle n'est pas passée ou si le servo signale une erreur */
+bool envoyerAxe4(double deg)
+{
+    if (!axe4Dxl.ecrire(DXL::CONSIGNE, 4, pasAxe4(deg))) {
+        return false;
+    }
+    axe4.consigneDeg = deg;
+    return !axe4Dxl.alerte();
+}
+
+/* Départ de θ4 avec un mouvement (debutUs : départ des bras) */
+void demarrerAxe4(const ProfilAxe4 &profil, uint32_t debutUs)
+{
+    axe4.profil = profil;
+    axe4.actif = profil.bouge && axe4.pret;
+    axe4.debutUs = debutUs;
+    axe4.premierEnvoi = true;
+    axe4.dernierEnvoye = false;
+    axe4.echecs = 0;
+}
+
+/* Arrêt de la rotation là où elle en est (arret, défaut, erreur), servo sous couple */
+void arreterAxe4()
+{
+    if (!axe4.actif) {
+        return;
+    }
+    axe4.actif = false;
+    double deg;
+    if (lireAxe4(deg) && envoyerAxe4(deg)) {
+        journal("   Axe 4 arrete a %.2f deg", deg);
+    }
+}
+
 /* ------------------------- État du robot ------------------------- */
 
-bool enMouvement()
+bool brasEnMouvement()
 {
     return suivi.etat == EtatMouvement::EN_COURS || suivi.etat == EtatMouvement::FINITION;
+}
+
+/* Bras ou rotation en cours */
+bool enMouvement()
+{
+    return brasEnMouvement() || axe4.actif;
 }
 
 void viderFile()
@@ -508,9 +681,10 @@ void signalerErreur(const char *message)
 void passerEnDefaut(const char *message)
 {
     annulerArret();
-    if (enMouvement()) {
+    if (brasEnMouvement()) {
         bus.arreterMouvement(suivi);
     }
+    arreterAxe4();
     viderFile();
     versAscii(message, raison, sizeof(raison));
     if (etat != EtatRobot::DEFAUT) {
@@ -576,7 +750,7 @@ void essayerReprise()
 
 /* ------------------------- File d'attente ------------------------- */
 
-bool ajouterAFile(const A6RSMouvement &m)
+bool ajouterAFile(const Mouvement &m)
 {
     if (fileTaille >= FILE_MAX) {
         return false;
@@ -586,12 +760,32 @@ bool ajouterAFile(const A6RSMouvement &m)
     return true;
 }
 
+/* Lance les bras (s'ils bougent) puis θ4, au même départ. false : rien n'est lancé (erreurBus()) */
+bool lancer(const Mouvement &m)
+{
+    if (m.brasBougent) {
+        if (!bus.lancerMouvement(ADRESSES, NB_AXES, m.bras, suivi)) {
+            return false;
+        }
+        finAnnoncee = false;
+    } else {
+        suivi = A6RSSuivi();                    // rotation seule : rien à faire faire aux variateurs
+        suivi.n = NB_AXES;
+        memcpy(suivi.cibles, m.bras.cibles, NB_AXES * sizeof(int32_t));
+        suivi.debutUs = suivi.departUs[0] = micros();
+    }
+    /* Départ réel du premier moteur : pour une ligne, l'écriture des 16 segments dans les
+       variateurs prend du temps entre suivi.debutUs et ce départ */
+    demarrerAxe4(m.axe4, suivi.departUs[0]);
+    return true;
+}
+
 void lancerSuivant()
 {
-    const A6RSMouvement m = file[fileDebut];
+    const Mouvement &m = file[fileDebut];
     fileDebut = (fileDebut + 1) % FILE_MAX;
     fileTaille--;
-    if (!bus.lancerMouvement(ADRESSES, NB_AXES, m, suivi)) {
+    if (!lancer(m)) {
         char message[160];
         snprintf(message, sizeof(message), "mouvement en file pas lance : %s", erreurBus());
         signalerErreur(message);
@@ -599,8 +793,7 @@ void lancerSuivant()
         dernierControleMs = 0;                  // contrôle des variateurs tout de suite
         return;
     }
-    finAnnoncee = false;
-    journal("Depart du mouvement %s en file (%.0f ms), %u encore en attente", nomType(m.type), m.dureeMs,
+    journal("Depart du mouvement %s en file (%.0f ms), %u encore en attente", nomType(m.bras.type), m.bras.dureeMs,
             (unsigned)fileTaille);
 }
 
@@ -609,8 +802,8 @@ void lancerSuivant()
 bool departAttendu(int32_t depart[])
 {
     if (fileTaille > 0) {
-        const A6RSMouvement &dernier = file[(fileDebut + fileTaille - 1) % FILE_MAX];
-        memcpy(depart, dernier.cibles, NB_AXES * sizeof(int32_t));
+        const Mouvement &dernier = file[(fileDebut + fileTaille - 1) % FILE_MAX];
+        memcpy(depart, dernier.bras.cibles, NB_AXES * sizeof(int32_t));
         return true;
     }
     if (enMouvement()) {
@@ -618,6 +811,75 @@ bool departAttendu(int32_t depart[])
         return true;
     }
     return bus.lirePositions(ADRESSES, NB_AXES, depart);
+}
+
+/* La même chose pour θ4 (degrés). false si le servo ne répond pas. */
+bool departAttenduAxe4(double &deg)
+{
+    if (fileTaille > 0) {
+        deg = file[(fileDebut + fileTaille - 1) % FILE_MAX].axe4.finDeg();
+        return true;
+    }
+    if (enMouvement()) {
+        deg = axe4.profil.finDeg();
+        return true;
+    }
+    return lireAxe4(deg);
+}
+
+/* Rotation impossible en plein mouvement (servo muet, en erreur) : tout s'arrête, les bras sont
+   tenus, l'erreur est dite au Raspberry */
+void echecAxe4(const char *cause)
+{
+    axe4.actif = false;
+    axe4.pret = false;                          // nouvel essai de réglage au prochain mouvement qui tourne
+    snprintf(axe4.raison, sizeof(axe4.raison), "%s", cause);
+    if (brasEnMouvement()) {
+        bus.arreterMouvement(suivi);
+    }
+    viderFile();
+    finAnnoncee = true;
+    char message[160];
+    snprintf(message, sizeof(message), "axe 4 (rotation) : %s. Mouvement arrete, bras tenus", cause);
+    signalerErreur(message);
+    dernierControleMs = 0;                      // contrôle des variateurs tout de suite
+}
+
+/* Pendant un mouvement : θ4 prévu AXE4_AVANCE_MS plus tard, toutes les AXE4_PERIODE_MS. Le servo
+   l'atteint en AXE4_AVANCE_MS (profil en temps), à vitesse constante : il suit les points reçus.
+   La position finale envoyée, il y arrive en AXE4_AVANCE_MS : la rotation est finie. */
+void suivreAxe4()
+{
+    if (!axe4.actif) {
+        return;
+    }
+    if (axe4.dernierEnvoye) {
+        if (millis() - axe4.dernierEnvoiMs >= AXE4_AVANCE_MS) {
+            axe4.actif = false;
+            journal("   Axe 4 arrive : theta4 = %.2f deg", axe4.consigneDeg);
+        }
+        return;
+    }
+    if (!axe4.premierEnvoi && millis() - axe4.dernierEnvoiMs < AXE4_PERIODE_MS) {
+        return;
+    }
+    const double t = (micros() - axe4.debutUs) / 1000.0 + AXE4_AVANCE_MS;
+    if (!envoyerAxe4(angleAxe4A(axe4.profil, t))) {
+        uint32_t erreurMateriel = 0;
+        if (axe4Dxl.alerte() && axe4Dxl.lire(DXL::ERREUR_MATERIEL, 1, erreurMateriel)) {
+            char cause[96];
+            snprintf(cause, sizeof(cause), "servo en erreur materielle %lu (32 surcharge, 4 chaleur)",
+                     (unsigned long)erreurMateriel);
+            echecAxe4(cause);
+        } else if (++axe4.echecs >= AXE4_ECHECS_MAX) {
+            echecAxe4(axe4Dxl.erreur());
+        }
+        return;                                 // nouvel essai à la prochaine boucle
+    }
+    axe4.echecs = 0;
+    axe4.premierEnvoi = false;
+    axe4.dernierEnvoiMs = millis();
+    axe4.dernierEnvoye = t >= (axe4.profil.n - 1) * axe4.profil.pasMs;
 }
 
 /* ------------------------- Matrices ------------------------- */
@@ -691,9 +953,13 @@ void ajouterPoint(const char *texte)
         positions[rx.nbPoints * NB_AXES + a] =
             A6RSPlanif::impulsionsDepuisAngle(angle, ZERO_PAS[a], SENS[a], pasParTour[a]);
     }
-    if (v[3] != 0) {
-        rx.axe4Ignore = true;                   // θ4 : servo Dynamixel, pas encore piloté
+    const double angle4 = v[3] / 100.0;
+    if (angle4 < AXE4_MIN_DEG || angle4 > AXE4_MAX_DEG) {
+        snprintf(rx.erreur, sizeof(rx.erreur), "ERROR_ANGLE_HORS_BUTEES (point %u, axe 4 : %.2f deg, [%.0f, %.0f])",
+                 (unsigned)numero, angle4, AXE4_MIN_DEG, AXE4_MAX_DEG);
+        return;
     }
+    theta4[rx.nbPoints] = v[3];
     rx.nbPoints++;
 }
 
@@ -732,9 +998,42 @@ bool verifierTrajectoire(char *message, size_t taille)
                     return false;
                 }
             }
+            const double vitesse4 = fabs((double)theta4[k] - theta4[k - 1]) / 100.0 * 1000.0 / rx.pasMs;   // °/s
+            if (vitesse4 > AXE4_VITESSE_MAX_DEG_S) {
+                snprintf(message, taille, "ERROR_VITESSE (point %u, axe 4 : %.0f deg/s > %.0f)", (unsigned)(k + 1),
+                         vitesse4, AXE4_VITESSE_MAX_DEG_S);
+                return false;
+            }
         }
     }
     return true;
+}
+
+/* θ4 change-t-il pendant la trajectoire reçue ? */
+bool axe4Bouge()
+{
+    for (size_t k = 1; k < rx.nbPoints; k++) {
+        if (theta4[k] != theta4[0]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* θ4 reçu, ramené à AXE4_POINTS au plus, régulièrement espacés (ligne droite entre deux points
+   reçus) : quelques centaines d'octets par mouvement, même en file */
+void preparerProfilAxe4(ProfilAxe4 &p)
+{
+    const double dureeMs = (rx.nbPoints - 1) * (double)rx.pasMs;
+    p.bouge = axe4Bouge();
+    p.n = min(rx.nbPoints, AXE4_POINTS);
+    p.pasMs = (p.n > 1) ? dureeMs / (p.n - 1) : 0.0;
+    for (size_t i = 0; i < p.n; i++) {
+        const double x = (p.n > 1) ? i * (double)(rx.nbPoints - 1) / (p.n - 1) : 0.0;   // indice reçu
+        const size_t k = min((size_t)x, rx.nbPoints - 1);
+        const double f = x - k;
+        p.centiemes[i] = (k + 1 < rx.nbPoints) ? (int32_t)lround(theta4[k] + f * (theta4[k + 1] - theta4[k])) : theta4[k];
+    }
 }
 
 /* JOINT : chaque variateur fait UN trapèze, du premier au dernier point ; les points du milieu
@@ -773,20 +1072,21 @@ bool verifierJoint(char *message, size_t taille)
 
 /* Angles reçus en DEGRÉS au lieu de CENTIÈMES : anciennes versions de fonctionrasp.py,
    round(angle) au lieu de round(angle * 100). Le robot bougerait 100 fois trop peu (vu sur le
-   robot : 15° demandés, 0,15° faits). Repéré à une trajectoire longue dont aucun bras ne
-   s'écarte de 1° : à 1°/s au moins, le Raspberry ne prévoit jamais ça. Pas de contrôle si
-   l'axe 4 bouge (une rotation seule du plateau laisse les bras immobiles). */
+   robot : 15° demandés, 0,15° faits). Repéré à une trajectoire longue dont aucun axe ne
+   s'écarte de 1° : à 1°/s au moins, le Raspberry ne prévoit jamais ça. L'axe 4 compte aussi
+   (une rotation seule du plateau laisse les bras immobiles). */
 bool verifierUnites(char *message, size_t taille)
 {
     const double dureeMs = (rx.nbPoints - 1) * (double)rx.pasMs;
-    if (rx.axe4Ignore || dureeMs < UNITES_DUREE_MS) {
+    if (dureeMs < UNITES_DUREE_MS) {
         return true;
     }
-    double excursion = 0.0;                     // degrés, plus grand écart d'un bras à son départ
+    double excursion = 0.0;                     // degrés, plus grand écart d'un axe à son départ
     for (size_t k = 1; k < rx.nbPoints; k++) {
         for (size_t a = 0; a < NB_AXES; a++) {
             excursion = max(excursion, fabs((double)positions[k * NB_AXES + a] - positions[a]) * 360.0 / pasParTour[a]);
         }
+        excursion = max(excursion, fabs((double)theta4[k] - theta4[0]) / 100.0);
     }
     if (excursion >= UNITES_EXCURSION_DEG) {
         return true;
@@ -807,8 +1107,8 @@ void journalExtremites()
         a0[b] = angleDe(b, positions[b]);
         a1[b] = angleDe(b, positions[dernier * NB_AXES + b]);
     }
-    journal("   Depart (%.2f, %.2f, %.2f) deg -> arrivee (%.2f, %.2f, %.2f) deg", a0[0], a0[1], a0[2], a1[0], a1[1],
-            a1[2]);
+    journal("   Depart (%.2f, %.2f, %.2f) deg -> arrivee (%.2f, %.2f, %.2f) deg ; axe 4 : %.2f -> %.2f deg", a0[0], a0[1],
+            a0[2], a1[0], a1[1], a1[2], theta4[0] / 100.0, theta4[dernier] / 100.0);
     if (directe(a0, p0) && directe(a1, p1)) {
         journal("   Bride (%.1f, %.1f, %.1f) -> (%.1f, %.1f, %.1f) mm", p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
         if (repereUtilisateurActif) {
@@ -1061,52 +1361,98 @@ void accepterMatrice(Source source)
             return;
         }
     }
-    A6RSMouvement m;
-    if (!A6RSPlanif::preparerMouvement(rx.type, positions, rx.nbPoints, NB_AXES, rx.pasMs, pasParTour,
-                                       VITESSE_LIMITE_RPM, m)) {
-        repondre(source, "ERROR_TRAJECTOIRE_TROP_COURTE (16 ms au moins)");
-        return;
-    }
-    /* JOINT aussi en 16 segments (bus.jointEnSegments) : les moteurs suivent les points reçus et
-       restent synchronisés ; seuls les JOINT de moins de 16 ms restent un trapèze par moteur */
-    const bool enSegments = rx.type == TypeMouvement::LINEAIRE || (bus.jointEnSegments && m.dureeSegmentMs > 0);
-    bool vitesseOk = !(enSegments && m.ecartMaxMs < 0.0);
-    for (size_t a = 0; a < NB_AXES && vitesseOk && enSegments && bus.attenteEntreSegments; a++) {
-        int32_t coins[COINS_MAX];               // avec attente : vitesses un peu plus hautes
-        double temps[COINS_MAX];
-        size_t nb;
-        vitesseOk = modeleMoteur(m, a, coins, temps, nb);
-    }
-    if (!vitesseOk) {
-        snprintf(message, sizeof(message), "ERROR_VITESSE (un segment depasse %u tr/min)", VITESSE_LIMITE_RPM);
+    /* Axe 4 : servo prêt s'il doit tourner, et départ de θ4 là où sera le servo */
+    static Mouvement mv;                        // ~1 ko : pas sur la pile
+    mv = Mouvement();
+    preparerProfilAxe4(mv.axe4);
+    if (mv.axe4.bouge && !axe4.pret && !preparerAxe4()) {
+        snprintf(message, sizeof(message), "ERROR_AXE4_PAS_PRET (servo de rotation : %s)", axe4.raison);
         repondre(source, message);
         return;
     }
-    double finModeleMs = 0.0;                   // fin prévue du dernier moteur (tr/min entiers, rampes)
-    if (rx.type == TypeMouvement::JOINT && enSegments) {
-        const double ecartMm = ecartLigneMm(m, &finModeleMs);
-        journal("   Joint en 16 segments%s : bride a %.1f mm au plus du chemin prevu ; fin prevue a %.0f ms (%.0f demandees)",
-                bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
-    }
-    if (rx.type == TypeMouvement::LINEAIRE) {
-        const double ecartMm = ecartLigneMm(m, &finModeleMs);
-        if (ecartMm > ECART_LIGNE_MAX_MM) {
-            snprintf(message, sizeof(message),
-                     "ERROR_LIGNE_IMPRECISE (la bride s'ecarterait de %.1f mm > %.1f du chemin : bras trop lents "
-                     "pour les tr/min entiers du variateur, augmenter la vitesse ou faire un mouvement JOINT)",
-                     ecartMm, ECART_LIGNE_MAX_MM);
-            journalBrasLents(m);
+    if (axe4.pret) {
+        double depart4;
+        if (!departAttenduAxe4(depart4)) {
+            snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS (axe 4 : %s)", axe4Dxl.erreur());
             repondre(source, message);
             return;
         }
-        journal("   Ligne%s : bride a %.2f mm au plus du chemin ; fin prevue a %.0f ms (%.0f demandees)",
-                bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
+        if (fabs(theta4[0] / 100.0 - depart4) > AXE4_ECART_DEPART_DEG) {
+            snprintf(message, sizeof(message),
+                     "ERROR_DEPART (axe 4 : le robot sera a %.2f deg, la matrice part de %.2f deg)", depart4,
+                     theta4[0] / 100.0);
+            repondre(source, message);
+            return;
+        }
     }
-    if (rx.axe4Ignore) {
-        journal("   (axe 4 = servo Dynamixel, pas encore pilote : colonne 4 ignoree)");
+    mv.brasBougent = false;
+    for (size_t k = 1; k < rx.nbPoints && !mv.brasBougent; k++) {
+        for (size_t a = 0; a < NB_AXES; a++) {
+            mv.brasBougent = mv.brasBougent || positions[k * NB_AXES + a] != positions[a];
+        }
+    }
+    A6RSMouvement &m = mv.bras;
+    if (!mv.brasBougent) {
+        /* Rotation seule : les variateurs n'ont rien à faire */
+        m.type = rx.type;
+        m.n = NB_AXES;
+        memcpy(m.depart, positions, NB_AXES * sizeof(int32_t));
+        memcpy(m.cibles, positions, NB_AXES * sizeof(int32_t));
+        m.dureeMs = (rx.nbPoints - 1) * (double)rx.pasMs;
+        if (!mv.axe4.bouge) {
+            repondre(source, "MATRIX_DONE");
+            journal("   Rien ne bouge dans cette matrice : rien a faire");
+            return;
+        }
+        journal("   Rotation seule (bras immobiles)");
+    } else {
+        if (!A6RSPlanif::preparerMouvement(rx.type, positions, rx.nbPoints, NB_AXES, rx.pasMs, pasParTour,
+                                           VITESSE_LIMITE_RPM, m)) {
+            repondre(source, "ERROR_TRAJECTOIRE_TROP_COURTE (16 ms au moins)");
+            return;
+        }
+        /* JOINT aussi en 16 segments (bus.jointEnSegments) : les moteurs suivent les points reçus et
+           restent synchronisés ; seuls les JOINT de moins de 16 ms restent un trapèze par moteur */
+        const bool enSegments = rx.type == TypeMouvement::LINEAIRE || (bus.jointEnSegments && m.dureeSegmentMs > 0);
+        bool vitesseOk = !(enSegments && m.ecartMaxMs < 0.0);
+        for (size_t a = 0; a < NB_AXES && vitesseOk && enSegments && bus.attenteEntreSegments; a++) {
+            int32_t coins[COINS_MAX];           // avec attente : vitesses un peu plus hautes
+            double temps[COINS_MAX];
+            size_t nb;
+            vitesseOk = modeleMoteur(m, a, coins, temps, nb);
+        }
+        if (!vitesseOk) {
+            snprintf(message, sizeof(message), "ERROR_VITESSE (un segment depasse %u tr/min)", VITESSE_LIMITE_RPM);
+            repondre(source, message);
+            return;
+        }
+        double finModeleMs = 0.0;               // fin prévue du dernier moteur (tr/min entiers, rampes)
+        if (rx.type == TypeMouvement::JOINT && enSegments) {
+            const double ecartMm = ecartLigneMm(m, &finModeleMs);
+            journal("   Joint en 16 segments%s : bride a %.1f mm au plus du chemin prevu ; fin prevue a %.0f ms (%.0f "
+                    "demandees)",
+                    bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
+        }
+        if (rx.type == TypeMouvement::LINEAIRE) {
+            const double ecartMm = ecartLigneMm(m, &finModeleMs);
+            if (ecartMm > ECART_LIGNE_MAX_MM) {
+                snprintf(message, sizeof(message),
+                         "ERROR_LIGNE_IMPRECISE (la bride s'ecarterait de %.1f mm > %.1f du chemin : bras trop lents "
+                         "pour les tr/min entiers du variateur, augmenter la vitesse ou faire un mouvement JOINT)",
+                         ecartMm, ECART_LIGNE_MAX_MM);
+                journalBrasLents(m);
+                repondre(source, message);
+                return;
+            }
+            journal("   Ligne%s : bride a %.2f mm au plus du chemin ; fin prevue a %.0f ms (%.0f demandees)",
+                    bus.attenteEntreSegments ? " avec attente" : "", ecartMm, finModeleMs, m.dureeMs);
+        }
+    }
+    if (mv.axe4.bouge) {
+        journal("   Axe 4 : tourne avec les bras, %u points gardes sur %u", (unsigned)mv.axe4.n, (unsigned)rx.nbPoints);
     }
     if (!enMouvement() && fileTaille == 0) {
-        if (!bus.lancerMouvement(ADRESSES, NB_AXES, m, suivi)) {
+        if (!lancer(mv)) {
             char texte[128];
             versAscii(erreurBus(), texte, sizeof(texte));
             snprintf(message, sizeof(message), "ERROR_LANCEMENT : %s", texte);
@@ -1114,12 +1460,11 @@ void accepterMatrice(Source source)
             dernierControleMs = 0;              // contrôle des variateurs tout de suite
             return;
         }
-        finAnnoncee = false;
         repondre(source, "MATRIX_DONE");
         journal("   Mouvement %s lance : %u points, %.0f ms", nomType(m.type), (unsigned)rx.nbPoints, m.dureeMs);
         return;
     }
-    if (!ajouterAFile(m)) {
+    if (!ajouterAFile(mv)) {
         repondre(source, "ERROR_FILE_PLEINE (attendre la fin des mouvements en cours)");
         return;
     }
@@ -1160,8 +1505,17 @@ void lancerHoming(Source source)
         repondre(source, message);
         return;
     }
+    /* Axe 4 : ramené à homingAxe4Deg avec les bras. Servo absent : homing des bras seuls. */
+    double depart4 = homingAxe4Deg;
+    if (!axe4.pret && !preparerAxe4()) {
+        journal("   Axe 4 pas pret (%s) : homing des bras seuls", axe4.raison);
+    } else if (!departAttenduAxe4(depart4)) {
+        snprintf(message, sizeof(message), "ERROR_LECTURE_POSITIONS (axe 4 : %s)", axe4Dxl.erreur());
+        repondre(source, message);
+        return;
+    }
     int32_t cible[NB_AXES];
-    double distanceMax = 0.0;                   // degrés, le bras qui a le plus à faire
+    double distanceMax = fabs(homingAxe4Deg - depart4);   // degrés, l'axe qui a le plus à faire
     for (size_t a = 0; a < NB_AXES; a++) {
         cible[a] = A6RSPlanif::impulsionsDepuisAngle(homingDeg[a], ZERO_PAS[a], SENS[a], pasParTour[a]);
         distanceMax = max(distanceMax, fabs(homingDeg[a] - angleDe(a, depart[a])));
@@ -1175,17 +1529,18 @@ void lancerHoming(Source source)
     }
     const double T = intervalles * HOMING_PAS_MS / 1000.0;
     for (size_t k = 0; k <= intervalles; k++) {
-        /* Même fraction du trajet pour les 3 bras à chaque instant */
+        /* Même fraction du trajet pour les 4 axes à chaque instant */
         const double fraction = (distanceMax > 0.0)
             ? A6RSPlanif::profilTrapeze(k * HOMING_PAS_MS / 1000.0, distanceMax, T, HOMING_ACCEL_DEG_S2) / distanceMax
             : 1.0;
         for (size_t a = 0; a < NB_AXES; a++) {
             positions[k * NB_AXES + a] = depart[a] + (int32_t)lround((cible[a] - depart[a]) * fraction);
         }
+        theta4[k] = (int32_t)lround((depart4 + (homingAxe4Deg - depart4) * fraction) * 100.0);
     }
-    journal("   Homing : (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f) deg en %.2f s (%u points)", angleDe(0, depart[0]),
-            angleDe(1, depart[1]), angleDe(2, depart[2]), homingDeg[0], homingDeg[1], homingDeg[2], T,
-            (unsigned)(intervalles + 1));
+    journal("   Homing : (%.2f, %.2f, %.2f) -> (%.2f, %.2f, %.2f) deg, axe 4 %.2f -> %.2f deg, en %.2f s (%u points)",
+            angleDe(0, depart[0]), angleDe(1, depart[1]), angleDe(2, depart[2]), homingDeg[0], homingDeg[1],
+            homingDeg[2], depart4, homingAxe4Deg, T, (unsigned)(intervalles + 1));
     rx = Reception();                           // rx.active reste false : rien n'est en réception
     rx.source = source;
     rx.typeConnu = true;
@@ -1212,17 +1567,23 @@ bool lireNombres(const char *texte, double v[], int n)
     return *texte == '\0';
 }
 
-/* SET_HOMING x y z alpha (arguments : le texte après le mot SET_HOMING) : pose visée par les
+/* SET_HOMING x y z t4 (arguments : le texte après le mot SET_HOMING) : pose visée par les
    prochains HOMING. Rien ne bouge ; une pose refusée laisse l'ancienne en place. */
 void commandeSetHoming(Source source, const char *arguments)
 {
     journal("%s -> Teensy : SET_HOMING%s", nomSource(source), arguments);
-    double v[4];                                // x, y, z (mm), alpha (degrés)
+    double v[4];                                // x, y, z (mm), θ4 (degrés)
     if (!lireNombres(arguments, v, 4)) {
-        repondre(source, "ERROR_SET_HOMING (4 nombres attendus : SET_HOMING x y z alpha)");
+        repondre(source, "ERROR_SET_HOMING (4 nombres attendus : SET_HOMING x y z t4)");
         return;
     }
     char message[192];
+    if (v[3] < AXE4_MIN_DEG || v[3] > AXE4_MAX_DEG) {
+        snprintf(message, sizeof(message), "ERROR_SET_HOMING (butee : axe 4 a %.2f deg, [%.0f, %.0f])", v[3],
+                 AXE4_MIN_DEG, AXE4_MAX_DEG);
+        repondre(source, message);
+        return;
+    }
     if (!dansCadre(v)) {
         snprintf(message, sizeof(message),
                  "ERROR_SET_HOMING (hors du cadre : x %.0f a %.0f, y %.0f a %.0f, z %.0f a %.0f mm)", CADRE_MIN_MM[0],
@@ -1248,12 +1609,10 @@ void commandeSetHoming(Source source, const char *arguments)
     for (size_t a = 0; a < NB_AXES; a++) {
         homingDeg[a] = angle[a];
     }
+    homingAxe4Deg = v[3];
     repondre(source, "HOMING_SET");
-    journal("   Homing : bride (%.1f, %.1f, %.1f) mm = bras (%.2f, %.2f, %.2f) deg, jusqu'au redemarrage du Teensy", v[0],
-            v[1], v[2], angle[0], angle[1], angle[2]);
-    if (v[3] != 0.0) {
-        journal("   (alpha = %.2f deg ignore : axe 4 = servo Dynamixel, pas encore pilote)", v[3]);
-    }
+    journal("   Homing : bride (%.1f, %.1f, %.1f) mm = bras (%.2f, %.2f, %.2f) deg, axe 4 %.2f deg, jusqu'au redemarrage "
+            "du Teensy", v[0], v[1], v[2], angle[0], angle[1], angle[2], v[3]);
 }
 
 /* ------------------------- Repère utilisateur ------------------------- */
@@ -1475,6 +1834,13 @@ void afficherEtat()
     } else {
         journal("   Pince : pas prete (%s)", pince.prete ? pinceDxl.erreur() : pince.raison);
     }
+    double deg4;
+    if (lireAxe4(deg4)) {
+        journal("   Axe 4 : pret, theta4 = %.2f deg (servo a %.1f deg)%s", deg4, AXE4_ZERO_SERVO_DEG + AXE4_SENS * deg4,
+                axe4.actif ? ", en rotation" : "");
+    } else {
+        journal("   Axe 4 : pas pret (%s)", axe4.pret ? axe4Dxl.erreur() : axe4.raison);
+    }
     int32_t pos[4];
     if (pasParTour[0] > 0 && bus.lirePositions(ADRESSES, NB_AXES, pos)) {
         double angle[3], p[3];
@@ -1509,7 +1875,21 @@ bool lireBras(int32_t pos[NB_AXES], double angle[NB_AXES])
     return true;
 }
 
-/* GETPOSITION : position de la bride à cet instant, pour getposition() du Raspberry */
+/* θ4 pour GETPOSITION et pos : lu dans le servo ; servo absent ou muet : la dernière consigne */
+double theta4Actuel()
+{
+    double deg;
+    if (!axe4.pret && !axe4.actif) {
+        preparerAxe4();                         // branché depuis le démarrage ?
+    }
+    if (lireAxe4(deg)) {
+        return deg;
+    }
+    journal("   Axe 4 : position illisible (%s), derniere consigne donnee", axe4.pret ? axe4Dxl.erreur() : axe4.raison);
+    return axe4.consigneDeg;
+}
+
+/* GETPOSITION : position de la bride et θ4 à cet instant, pour getposition() du Raspberry */
 void commandeGetPosition(Source source)
 {
     journal("%s -> Teensy : GETPOSITION", nomSource(source));
@@ -1522,7 +1902,7 @@ void commandeGetPosition(Source source)
         snprintf(message, sizeof(message), "ERROR_GETPOSITION (configuration impossible : %.2f %.2f %.2f deg)", angle[0],
                  angle[1], angle[2]);
     } else {
-        snprintf(message, sizeof(message), "POSITION %.3f %.3f %.3f", p[0], p[1], p[2]);
+        snprintf(message, sizeof(message), "POSITION %.3f %.3f %.3f %.3f", p[0], p[1], p[2], theta4Actuel());
     }
     repondre(source, message);
 }
@@ -1548,8 +1928,13 @@ bool afficherPose()
     } else {
         snprintf(bride, sizeof(bride), "configuration impossible (zero ?)");
     }
-    journal("POS  bras %+7.2f %+7.2f %+7.2f deg | %6ld %6ld %6ld pas | bride %s%s", angle[0], angle[1], angle[2],
-            (long)pos[0], (long)pos[1], (long)pos[2], bride, enMouvement() ? " | en mouvement" : "");
+    double deg4;
+    char axe4Texte[32] = " | axe 4 ?";
+    if (lireAxe4(deg4)) {
+        snprintf(axe4Texte, sizeof(axe4Texte), " | axe 4 %+7.2f deg", deg4);
+    }
+    journal("POS  bras %+7.2f %+7.2f %+7.2f deg | %6ld %6ld %6ld pas | bride %s%s%s", angle[0], angle[1], angle[2],
+            (long)pos[0], (long)pos[1], (long)pos[2], bride, axe4Texte, enMouvement() ? " | en mouvement" : "");
     return true;
 }
 
@@ -1588,10 +1973,11 @@ void arreterDepuisPC()
         journal("arret : aucun mouvement en cours");
         return;
     }
-    if (enMouvement() && !bus.arreterMouvement(suivi)) {
+    if (brasEnMouvement() && !bus.arreterMouvement(suivi)) {
         journal("arret : %s", erreurBus());
         dernierControleMs = 0;                  // contrôle des variateurs tout de suite
     }
+    arreterAxe4();
     viderFile();
     finAnnoncee = true;
     signalerErreur("mouvement arrete depuis le PC");
@@ -1693,9 +2079,10 @@ void couperCouple(const char *pourquoi, bool parArret)
 void couperDepuisPC()
 {
     if (enMouvement() || fileTaille > 0) {
-        if (enMouvement()) {
+        if (brasEnMouvement()) {
             bus.arreterMouvement(suivi);
         }
+        arreterAxe4();                          // le servo de rotation reste sous couple
         signalerErreur("mouvement arrete : couple coupe depuis le PC");
     }
     viderFile();
@@ -1966,6 +2353,10 @@ void setup()
     if (!preparerPince()) {
         journal("Pince pas prete : %s (nouvel essai a chaque OPEN / CLOSE)", pince.raison);
     }
+    axe4Dxl.begin(AXE4_DEBIT);
+    if (!preparerAxe4()) {
+        journal("Axe 4 pas pret : %s (nouvel essai au HOMING et aux mouvements qui tournent)", axe4.raison);
+    }
     derniereRepriseMs = millis();
 }
 
@@ -1984,21 +2375,23 @@ void loop()
     const uint32_t maintenant = millis();
     if (etat == EtatRobot::PRET) {
         /* Mouvement en cours : suivi sans bloquer (les commandes restent lues) */
-        if (enMouvement() && bus.suivreMouvement(suivi) == EtatMouvement::ERREUR) {
+        if (brasEnMouvement() && bus.suivreMouvement(suivi) == EtatMouvement::ERREUR) {
             char message[160];
             snprintf(message, sizeof(message), "mouvement interrompu : %s", erreurBus());
             signalerErreur(message);
+            arreterAxe4();
             viderFile();
             finAnnoncee = true;
             dernierControleMs = 0;              // contrôle des variateurs tout de suite
         }
+        suivreAxe4();
         if (!finAnnoncee && suivi.etat == EtatMouvement::TERMINE) {
             finAnnoncee = true;
             journal("   Mouvement termine (prevu %.0f ms ; arrivees : %.0f %.0f %.0f ms)", suivi.dureePrevueMs,
                     suivi.arriveeMs[0], suivi.arriveeMs[1], suivi.arriveeMs[2]);
         }
         /* Contrôle des variateurs */
-        const uint32_t periode = enMouvement() ? CONTROLE_MOUVEMENT_MS : CONTROLE_REPOS_MS;
+        const uint32_t periode = brasEnMouvement() ? CONTROLE_MOUVEMENT_MS : CONTROLE_REPOS_MS;
         if (dernierControleMs == 0 || millis() - dernierControleMs >= periode) {
             dernierControleMs = millis();
             char message[128];

@@ -1,7 +1,7 @@
 /*
  * Dynamixel.h : un servo DYNAMIXEL de la série X (XC330) sur son propre bus TTL demi-duplex,
  * protocole 2.0. Même protocole que src/test_dynamixel.cpp (vérifié sur les exemples du manuel
- * ROBOTIS), mis en bibliothèque pour main.cpp : pince aujourd'hui, 4e axe plus tard.
+ * ROBOTIS), mis en bibliothèque pour main.cpp : pince et 4e axe.
  *
  * Le bus passe par un SN74LVC2G241 : broche OE à 1 pour parler, à 0 pour écouter. Le Teensy la
  * pilote tout seul pendant chaque envoi (transmitterEnable).
@@ -11,6 +11,8 @@
 
 namespace DXL {
 /* Registres de la série X (adresse) ; taille en octets en commentaire */
+constexpr uint16_t PILOTAGE = 10;               // 1 : Drive Mode (EEPROM). Bit 2 : profil en temps,
+                                                // VITESSE et ACCELERATION sont alors des durées (ms)
 constexpr uint16_t MODE = 11;                   // 1 : 3 = position, 5 = position avec courant limité
 constexpr uint16_t LIMITE_COURANT = 38;         // 2 : courant maximum du moteur (EEPROM)
 constexpr uint16_t COUPLE = 64;                 // 1

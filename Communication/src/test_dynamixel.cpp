@@ -54,7 +54,9 @@ constexpr uint16_t REG_MODELE = 0;              // 2
 constexpr uint16_t REG_FIRMWARE = 6;            // 1
 constexpr uint16_t REG_ID = 7;                  // 1
 constexpr uint16_t REG_DEBIT = 8;               // 1 : 0 = 9600, 1 = 57600, 2 = 115200, 3 = 1M...
-constexpr uint16_t REG_MODE = 11;               // 1 : 3 = position (usine), 5 = position + courant limité
+constexpr uint16_t REG_PILOTAGE = 10;           // 1 : Drive Mode, bit 2 = profil en temps (main.cpp le met
+                                                // sur la rotation : "vit" y serait une durée en ms)
+constexpr uint16_t REG_MODE = 11;              // 1 : 3 = position (usine), 5 = position + courant limité
 constexpr uint16_t REG_LIMITE_COURANT = 38;     // 2 : courant maximum du moteur (EEPROM)
 constexpr uint16_t REG_COUPLE = 64;             // 1
 constexpr uint16_t REG_LED = 65;                // 1
@@ -288,6 +290,7 @@ void info(Moteur &m)
         {REG_MODELE, 2, "modele"},         {REG_FIRMWARE, 1, "firmware"},   {REG_ID, 1, "ID"},
         {REG_DEBIT, 1, "vitesse bus (0 = 9600, 1 = 57600, 2 = 115200, 3 = 1M)"},
         {REG_MODE, 1, "mode (3 = position, 5 = position avec force limitee)"}, {REG_COUPLE, 1, "couple (1 = actif)"},
+        {REG_PILOTAGE, 1, "drive mode (4 et plus : profil en temps, regle par main.cpp pour la rotation)"},
         {REG_LIMITE_COURANT, 2, "courant maximum du moteur (= force 100 %)"}, {REG_COURANT_MAX, 2, "force en mode 5"},
         {REG_ERREUR_MATERIEL, 1, "erreur materielle (bits : 0 tension, 2 chaleur, 3 codeur, 4 choc, 5 surcharge)"},
         {REG_VITESSE, 4, "vitesse des mouvements (x 0,229 tr/min ; 0 = maximum)"},
@@ -313,6 +316,14 @@ bool coupleActif(Moteur &m)
 {
     uint32_t c = 0;
     return lire(m, REG_COUPLE, 1, c) && c == 1;
+}
+
+/* Profil en temps (réglé par main.cpp sur la rotation) : "vit" y serait une durée en ms, le
+   moteur partirait à toute vitesse. Ce test ne bouge qu'avec le profil en vitesse. */
+bool profilEnTemps(Moteur &m)
+{
+    uint32_t pilotage = 0;
+    return !lire(m, REG_PILOTAGE, 1, pilotage) || (pilotage & 4);
 }
 
 /* force 50 : mode 5 (si besoin, couple coupé) et force en % du courant maximum du moteur */
@@ -355,6 +366,21 @@ void mettreCouple(Moteur &m)
         Serial.printf("   Mode %lu : ce test ne travaille qu'en mode 3 (position) ou 5 (force)\n", (unsigned long)mode);
         return;
     }
+    /* Profil en vitesse (main.cpp met la rotation en profil en temps) : seulement couple coupé */
+    uint32_t pilotage = 0;
+    if (!lire(m, REG_PILOTAGE, 1, pilotage)) {
+        return;
+    }
+    if (pilotage & 4) {
+        if (coupleActif(m)) {
+            Serial.println("   Profil en temps (regle par main.cpp) : off d'abord, puis on");
+            return;
+        }
+        if (!ecrire(m, REG_PILOTAGE, 1, pilotage & ~4UL)) {
+            return;
+        }
+        Serial.println("   Profil remis en vitesse (main.cpp le remettra en temps)");
+    }
     /* Consigne = position actuelle avant le couple : le moteur ne saute nulle part */
     if (ecrire(m, REG_CONSIGNE, 4, p) && ecrire(m, REG_VITESSE, 4, vitesse) && ecrire(m, REG_ACCELERATION, 4, ACCELERATION)
         && ecrire(m, REG_COUPLE, 1, 1)) {
@@ -367,6 +393,10 @@ void allerA(Moteur &m, double degres)
 {
     if (!coupleActif(m)) {
         Serial.println("   Couple coupe : taper on d'abord");
+        return;
+    }
+    if (profilEnTemps(m)) {
+        Serial.println("   Profil en temps (regle par main.cpp) : off puis on d'abord");
         return;
     }
     degres = constrain(degres, 0.0, 360.0);
