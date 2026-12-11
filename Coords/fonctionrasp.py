@@ -5,11 +5,10 @@ from collections.abc import Iterable
 import math
 from numbers import Integral, Real
 
-_Z_MIN_MM = -490.0
-_Z_MAX_MM = -300.0
-# Rotation de la pince (moteur 4) : jamais plus de 170° du zéro (câble), comme le Teensy
-_THETA4_MIN_DEG = -170.0
-_THETA4_MAX_DEG = 170.0
+_Z_MIN_MM = -480.0
+_Z_MAX_MM = -299.0
+_AXE4_MIN_DEG = -170.0
+_AXE4_MAX_DEG = 170.0
 
 __all__ = [
     "protocole_raspberry_teensy",
@@ -32,9 +31,11 @@ __all__ = [
     "mouvement_point_joint_x",
     "mouvement_point_joint_y",
     "mouvement_point_joint_z",
+    "mouvement_point_joint_axe4",
     "mouvement_point_lineaire_x",
     "mouvement_point_lineaire_y",
     "mouvement_point_lineaire_z",
+    "mouvement_point_lineaire_axe4",
     "ouvrirpince",
     "fermerpince",
 ]
@@ -92,7 +93,7 @@ def envoie_matrice(
     timeout_s: float = 2,
     type_mouvement: str = "",
 ) -> bool:
-    """Envoie des points [angle1, angle2, angle3, angle4, duree_ms] au Teensy."""
+    """Envoie des angles moteurs (centièmes de degré) après validation de chaque pose XYZ."""
     if not isinstance(port, str) or not port.strip():
         raise ValueError("Indiquez le port série UART, par exemple /dev/serial0.")
     if isinstance(baudrate, bool) or not isinstance(baudrate, int) or baudrate <= 0:
@@ -108,6 +109,7 @@ def envoie_matrice(
         raise ValueError("La matrice doit contenir de 1 à 9999 points.")
  
     lignes = []
+    points_valides = []
     for numero, point in enumerate(points, start=1):
         if isinstance(point, (str, bytes)) or not isinstance(point, Iterable):
             raise ValueError(f"Le point {numero} doit contenir exactement cinq entiers.")
@@ -121,9 +123,10 @@ def envoie_matrice(
             raise ValueError(f"Les valeurs du point {numero} doivent tenir dans un entier 32 bits.")
         if valeurs[4] <= 0:
             raise ValueError(f"La durée du point {numero} doit être positive.")
+        points_valides.append(valeurs)
         lignes.append(" ".join(str(int(valeur)) for valeur in valeurs))
 
-    _verifier_matrice_action(points)
+    _verifier_matrice_action(points_valides)
  
     try:
         import serial
@@ -274,14 +277,17 @@ def homing(
     baudrate: int = 115200,
     timeout_s: float = 10,
 ) -> bool:
-    """Demande au Teensy de calculer et lancer le mouvement de homing.
+    """Demande au Teensy le homing et attend la fin de son mouvement.
  
     Après stop(), le Teensy remet d'abord les moteurs sous couple : environ 2 s.
     """
     resultat = _envoyer_commande_teensy(
         "HOMING", "MATRIX_DONE", port, baudrate, timeout_s
     )
-    print("Homing lancé par le Teensy.")
+    if not resultat:
+        return False
+    attendre_fin_mouvement()
+    print("Homing terminé.")
     return resultat
  
  
@@ -396,12 +402,22 @@ def _decoder_position(reponse: str) -> tuple[float, float, float, float]:
         raise TimeoutError("Aucune position reçue du Teensy.")
     elements = reponse.split()
     if elements[0] != "POSITION" or len(elements) not in (4, 5):
-        raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
+        if reponse:
+            raise RuntimeError(f"Réponse inattendue du Teensy : {reponse}")
+        raise TimeoutError("Aucune position reçue du Teensy.")
     try:
+        position = (
+            float(elements[1]),
+            float(elements[2]),
+            float(elements[3]),
+            float(trajectoires4Axes.tf.axe4_direct(float(elements[4])))
+            if len(elements) == 5
+            else 0.0,
+        )
         valeurs = [float(element) for element in elements[1:]]
     except ValueError as erreur:
         raise RuntimeError(f"Position invalide reçue du Teensy : {reponse}") from erreur
-    if not all(math.isfinite(valeur) for valeur in valeurs):
+    if not all(math.isfinite(valeur) for valeur in position):
         raise RuntimeError(f"Position non finie reçue du Teensy : {reponse}")
     if len(valeurs) == 3:
         return valeurs[0], valeurs[1], valeurs[2], 0.0
@@ -981,6 +997,48 @@ def mouvement_point_joint_z(n_mm: Real) -> bool:
     return _mouvement_relatif_joint(n_mm, 2)
  
  
+def _position_cible_relative_axe4(
+    n_deg: Real,
+) -> tuple[tuple[float, float, float, float], list[float]]:
+    if (
+        isinstance(n_deg, bool)
+        or not isinstance(n_deg, Real)
+        or not math.isfinite(n_deg)
+    ):
+        raise ValueError("La rotation doit être un nombre réel fini en degrés.")
+
+    attendre_fin_mouvement()
+    depart = getposition(repere="robot")
+    if not _AXE4_MIN_DEG <= depart[3] <= _AXE4_MAX_DEG:
+        raise ValueError(
+            f"La rotation actuelle de l'axe 4 ({depart[3]:g}°) est hors limites "
+            f"[{_AXE4_MIN_DEG:g}°, {_AXE4_MAX_DEG:g}°]."
+        )
+    arrivee = list(depart)
+    arrivee[3] += float(n_deg)
+    if not _AXE4_MIN_DEG <= arrivee[3] <= _AXE4_MAX_DEG:
+        raise ValueError(
+            f"La rotation demandée ({arrivee[3]:g}°) dépasserait les limites "
+            f"[{_AXE4_MIN_DEG:g}°, {_AXE4_MAX_DEG:g}°]."
+        )
+    return depart, arrivee
+
+
+def mouvement_point_joint_axe4(n_deg: Real) -> bool:
+    """Tourne l'axe 4 de n_deg en mouvement articulaire, entre -170° et +170°."""
+    depart, arrivee = _position_cible_relative_axe4(n_deg)
+    return mouvementJoint(
+        depart=depart,
+        arrivee=arrivee,
+        vitesse_moteurs_deg_s=60,
+        acceleration_moteurs_deg_s2=60,
+        vitesse_axe4_deg_s=60,
+        acceleration_axe4_deg_s2=80,
+        dt_s=0.1,
+        repere="robot",
+    )
+
+
 def _mouvement_relatif_lineaire(
     n_mm: Real,
     axe: int,
@@ -1000,6 +1058,22 @@ def _mouvement_relatif_lineaire(
     )
  
  
+def mouvement_point_lineaire_axe4(n_deg: Real) -> bool:
+    """Tourne l'axe 4 de n_deg en mouvement linéaire, entre -170° et +170°."""
+    depart, arrivee = _position_cible_relative_axe4(n_deg)
+    return mouvementLineaire(
+        depart=depart,
+        arrivee=arrivee,
+        vitesse_mm_s=100,
+        acceleration_mm_s2=60,
+        vitesse_bras_deg_s=60,
+        acceleration_bras_deg_s2=60,
+        vitesse_axe4_deg_s=60,
+        acceleration_axe4_deg_s2=80,
+        repere="robot",
+    )
+
+
 def mouvement_point_lineaire_x(n_mm: Real, vitesse_mm_s: Real = 100) -> bool:
     """Déplace le robot de n_mm sur l'axe X en mouvement linéaire."""
     return _mouvement_relatif_lineaire(n_mm, 0, vitesse_mm_s)
@@ -1036,7 +1110,7 @@ def stop() -> bool:
     depart = getposition(repere="robot")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -395, 0),
+        arrivee=(0, 0, -460, 0),
         
         vitesse_mm_s=100,
         acceleration_mm_s2=60,

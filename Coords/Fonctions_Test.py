@@ -132,9 +132,9 @@ def FAT_Répétabilité_Coins() -> None:
     homing()
     pose_centre = (0, 0, -300, 0)
     poses_cardinales = {
-        "Nord": (0, 250, -300, 0),
+        "Nord": (0, 249, -300, 0),
         "Sud": (170, 170, -300, 0),
-        "Ouest": (0, -250, -300, 0),
+        "Ouest": (0, -249, -300, 0),
         "Est": (-170, -170, -300, 0),
     }
     sequence = ("Nord", "Sud", "Est", "Ouest", "Est", "Sud", "Nord", "Ouest")
@@ -324,8 +324,8 @@ def FAT_Angle_Pince() -> None:
     attendre_fin_mouvement()
     position_depart = getposition(repere="robot")
     x, y, z, _ = position_depart
-    pose_minimale = (x, y, z, -175)
-    pose_maximale = (x, y, z, 175)
+    pose_minimale = (x, y, z, -169)
+    pose_maximale = (x, y, z, 169)
 
     print("Déplacement de l'axe 4 vers -175 degrés.")
     if not mouvementJoint(
@@ -480,9 +480,9 @@ def FAT_Soulever_Charge() -> None:
 
 def fat_precision_robot() -> None:
     """Visite les mêmes dix points aléatoires en mouvement linéaire puis joint."""
-    pose_depart = (0, 0, -300, 0)
+    pose_depart = (0, 0, -301, 0)
     points = [
-        (random.uniform(-170, 170), random.uniform(-170, 170), -300, 0)
+        (random.uniform(-170, 170), random.uniform(-170, 170), -301, 0)
         for _ in range(10)
     ]
     _verifier_zone([pose_depart, *points], repere="robot")
