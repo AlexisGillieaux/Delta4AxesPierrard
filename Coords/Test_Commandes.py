@@ -28,9 +28,11 @@ COMMANDES_RASP = (
     "mouvement_point_joint_x",
     "mouvement_point_joint_y",
     "mouvement_point_joint_z",
+    "mouvement_point_joint_axe4",
     "mouvement_point_lineaire_x",
     "mouvement_point_lineaire_y",
     "mouvement_point_lineaire_z",
+    "mouvement_point_lineaire_axe4",
     "ouvrirpince",
     "fermerpince",
     "attendre_confirmation",
@@ -162,6 +164,8 @@ def executer_commande(nom: str) -> object:
         if nom == "mouvement_point_lineaire":
             return fonction(point, vitesse_mm_s=lire_nombre("Vitesse (mm/s)", 10))
         return fonction(point)
+    if nom in {"mouvement_point_joint_axe4", "mouvement_point_lineaire_axe4"}:
+        return fonction(lire_nombre("Rotation relative de l'axe 4 (degrés)", 1))
     if nom.startswith("mouvement_point_joint_"):
         return fonction(lire_nombre("Déplacement relatif (mm)", 1))
     if nom.startswith("mouvement_point_lineaire_"):
