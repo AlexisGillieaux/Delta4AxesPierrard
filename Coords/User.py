@@ -1,8 +1,57 @@
 
 import fonctionrasp
 from fonctionrasp import *
-stop()
+# protocole_raspberry_teensy("/dev/serial0", 115200,3)
+# protocole_raspberry_teensy()
+
+# fin_communication("/dev/serial0",115200,3)
+# fin_communication()
+
+# homing()
+# set_homing(0,0,-400,0)
+# homing()
+
+# stop()
 # start()
+# start()
+# A=list(getposition(repere="robot"))
+# mouvementJoint(
+#      depart=A,arrivee=[100, 200, -450, 0],
+#      vitesse_moteurs_deg_s=50,acceleration_moteurs_deg_s2=30,
+#      vitesse_axe4_deg_s=30,acceleration_axe4_deg_s2=50)
+
+# creer_repere_utilisateur([0, 0, -300, 0], [249, 0, -300, 0])
+# utiliser_repere("robot")
+# repere_actif()
+
+# creer_repere_outil([0, 0, -300, 0], [249, 0, -300, 0],[0, 0, -300, 60],100)
+# utiliser_outil("bride")
+# outil_actif()
+# mouvementJoint(
+#      depart=[0,0,-300,0],arrivee=[100, 200, -450, 0],
+#      vitesse_axe4_deg_s=30,acceleration_axe4_deg_s2=50)
+# mouvementLineaire(depart=[0, 0, -300, 0],arrivee=[100, 200, -450, 0],
+#      vitesse_mm_s=100,acceleration_mm_s2=60,    vitesse_bras_deg_s=60,acceleration_bras_deg_s2=60,vitesse_axe4_deg_s=30,acceleration_axe4_deg_s2=50)
+
+# mouvement_point_joint([0, 0, -300, 0])
+# mouvement_point_lineaire([100, 200, -450, 0], vitesse_mm_s=100)
+
+# mouvement_point_joint_x(100)
+# mouvement_point_joint_x(-100)
+# mouvement_point_joint_y(100)
+# mouvement_point_joint_y(-100)
+# mouvement_point_lineaire_x(100,100)
+# mouvement_point_lineaire_x(-100,100)
+# mouvement_point_lineaire_z(30,100)
+# mouvement_point_lineaire_y(-100,100)
+
+# ouvrirpince()
+# fermerpince()
+# ouvrirpince(pourcentage=50)
+# fermerpince(pourcentage=30)
+
+# attendre_confirmation()
+
 # set_homing(0,0,-400,0)
 # homing()
 # utiliser_repere("utilisateur")

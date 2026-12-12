@@ -13,6 +13,7 @@ _AXE4_MAX_DEG = 170.0
 __all__ = [
     "protocole_raspberry_teensy",
     "protocole_rasperry_teensy",
+    "attendre_confirmation",
     "envoie_matrice",
     "fin_communication",
     "homing",
@@ -1253,7 +1254,7 @@ def stop() -> bool:
     depart = getposition(repere="robot", outil="bride")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -395, 0),
+        arrivee=(0, 0, -460, 0),
         vitesse_mm_s=100,
         acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,
