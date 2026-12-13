@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "Coords"))   # fonctionrasp et ses calculs
 
 import fonctionrasp
 from fonctionrasp import *

@@ -5,10 +5,10 @@ import numpy as np
 from rigid_transform import RigidTransform
 
 
-# Cinématique du robot à 3 bras : « DeltaCoord_fixed (1).py », dans ../Coords. Son nom
+# Cinématique du robot à 3 bras : « DeltaCoord_fixed (1).py », dans le même dossier. Son nom
 # (espace et parenthèses) interdit « import » : on charge le fichier par son chemin, ce qui
-# marche quel que soit le dossier de lancement.
-FICHIER_DELTACOORD = Path(__file__).resolve().parent.parent / "Coords" / "DeltaCoord_fixed (1).py"
+# marche quel que soit le dossier de lancement (et même si le dossier est renommé).
+FICHIER_DELTACOORD = Path(__file__).resolve().parent / "DeltaCoord_fixed (1).py"
 
 
 def _charger_module(nom, chemin):

@@ -41,8 +41,8 @@ import matplotlib.pyplot as plt
 # Dossier racine du projet : le dossier « Output » des images y est créé.
 RACINE_PROJET = Path(__file__).resolve().parent.parent
 
-# Repères outil / utilisateur et cinématique 4 axes : delta_transform.py, dans le dossier M2.
-sys.path.insert(0, str(RACINE_PROJET / "M2"))
+# Repères outil / utilisateur et cinématique 4 axes : delta_transform.py, dans ce dossier (Coords).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import delta_transform as tf                              # noqa: E402
 from delta_transform import (DeltaForward4, DeltaInverse4,  # noqa: E402,F401
                              axe4_direct, axe4_inverse)

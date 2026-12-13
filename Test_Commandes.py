@@ -2,6 +2,9 @@
 
 import math
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "Coords"))   # fonctionrasp, Fonctions_Test
 
 import fonctionrasp as rasp
 import Fonctions_Test as tests

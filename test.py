@@ -1,7 +1,11 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "Coords"))   # Fonctions_Test, fonctionrasp
 
 import Fonctions_Test
 from Fonctions_Test import *
-# Fat_Repetabilite_Coins()
+# FAT_Répétabilité_Coins()
 # start()
 # fat_precision_robot()
 # FAT_Vitesse_Pince()
