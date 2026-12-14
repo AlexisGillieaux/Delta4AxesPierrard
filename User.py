@@ -5,6 +5,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "Coords"))   # fonction
 
 import fonctionrasp
 from fonctionrasp import *
+import Fonctions_Test
+from Fonctions_Test import *
 #############################################################
 #NE PAS MODIFIER LES LIGNES CI-DESSOUS, SINON LE PROGRAMME NE FONCTIONNERA PAS#
 #############################################################
@@ -17,11 +19,17 @@ from fonctionrasp import *
 # fin_communication()
 
 # homing()
-# set_homing(0,0,-400,0)
-# homing()
-
+# stop()
+start()
+set_homing(0,0,-410,0)
+homing()
+fermerpince()
+# ouvrirpince()
 stop()
 # start()
+# mouvement_point_lineaire([0, 0, -450, 0], vitesse_mm_s=100)
+# FAT_Soulever_Charge()
+
 # start()
 # A=list(getposition(repere="robot"))
 # mouvementJoint(
