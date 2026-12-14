@@ -4,8 +4,8 @@ from trajectoires4Axes import *
 from collections.abc import Iterable
 import math
 from numbers import Integral, Real
-
-_Z_MIN_MM = -461.0
+longueur_outil_mm = 100  # longueur par défaut de l'outil (mm) PINCE=13 CM , outil= 8
+_Z_MIN_MM = -601.0+longueur_outil_mm
 _Z_MAX_MM = -250.0
 _AXE4_MIN_DEG = -175.1
 _AXE4_MAX_DEG = 175.1
@@ -1303,7 +1303,7 @@ def stop() -> bool:
     depart = getposition(repere="robot", outil="bride")
     mouvement_effectue = mouvementLineaire(
         depart=depart,
-        arrivee=(0, 0, -460, 0),
+        arrivee=(0, 0, _Z_MIN_MM+0.5, 0),
         vitesse_mm_s=100,
         acceleration_mm_s2=60,
         vitesse_bras_deg_s=60,
