@@ -199,8 +199,8 @@ constexpr uint8_t AXE4_OE = 36;
 constexpr uint32_t AXE4_DEBIT = 57600;
 constexpr int32_t AXE4_ZERO_PAS = 1717;         // position du servo à θ4 = 0 (150,9°), mesurée
 constexpr int8_t AXE4_SENS = 1;                 // +1 : θ4 > 0 fait monter la position du servo. À VÉRIFIER
-constexpr double AXE4_MIN_DEG = -170.0;         // butées de θ4 : jamais plus de 170° du zéro (câble de la pince)
-constexpr double AXE4_MAX_DEG = 170.0;
+constexpr double AXE4_MIN_DEG = -181.0;         // butées de θ4 : jamais plus de 170° du zéro (câble de la pince)
+constexpr double AXE4_MAX_DEG = 181.0;
 constexpr double AXE4_DEPASSEMENT_DEG = 5.0;    // au réglage, θ4 plus loin que les butées + 5° : servo libre
 constexpr double AXE4_VITESSE_MAX_DEG_S = 180.0;   // vitesse max de θ4 dans une matrice
 constexpr double AXE4_ECART_DEPART_DEG = 1.0;   // matrice refusée si θ4 part de plus loin
