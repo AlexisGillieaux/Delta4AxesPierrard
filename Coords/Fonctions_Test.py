@@ -130,12 +130,12 @@ def _deplacer_lineaire_test(
 def FAT_Répétabilité_Coins() -> None:
     """Teste huit déplacements vers les quatre points, avec pause à chaque point."""
     homing()
-    pose_centre = (0, 0, -300, 0)
+    pose_centre = (0, 0, -480, 0)
     poses_cardinales = {
-        "Nord": (0, 249, -300, 0),
-        "Sud": (170, 170, -300, 0),
-        "Ouest": (0, -249, -300, 0),
-        "Est": (-170, -170, -300, 0),
+        "Nord": (0, 249, -480, 0),
+        "Sud": (170, 170, -480, 0),
+        "Ouest": (0, -249, -480, 0),
+        "Est": (-170, -170, -480, 0),
     }
     sequence = ("Nord", "Sud", "Est", "Ouest", "Est", "Sud", "Nord", "Ouest")
     _verifier_zone([pose_centre, *poses_cardinales.values()], repere="robot")
@@ -199,8 +199,8 @@ def FAT_Vitesse_Pince() -> None:
 
 def FAT_Vitesse_Robot() -> None:
     """Teste la vitesse linéaire et l'accélération maximales sur un trajet de 250 mm."""
-    pose_gauche = (-125, 0, -350, 0)
-    pose_droite = (125, 0, -350, 0)
+    pose_gauche = (-125, 0, -450, 0)
+    pose_droite = (125, 0, -450, 0)
     _verifier_zone((pose_gauche, pose_droite), repere="robot")
 
     attendre_confirmation(
@@ -256,8 +256,8 @@ def FAT_Vitesse_Robot() -> None:
 
 def FAT_Aller_Retour() -> None:
     """Répète des trajets A-B-A avec vitesse et accélération choisies à chaque segment."""
-    point_a = (100, 100, -350, 0)
-    point_b = (-100, -100, -350, 0)
+    point_a = (100, 100, -450, 0)
+    point_b = (-100, -100, -450, 0)
     _verifier_zone((point_a, point_b), repere="robot")
 
     def lire_nombre(message: str) -> float:
@@ -482,9 +482,9 @@ def FAT_Soulever_Charge() -> None:
 
 def fat_precision_robot() -> None:
     """Visite les mêmes dix points aléatoires en mouvement linéaire puis joint."""
-    pose_depart = (0, 0, -301, 0)
+    pose_depart = (0, 0, -491, 0)
     points = [
-        (random.uniform(-170, 170), random.uniform(-170, 170), -301, 0)
+        (random.uniform(-100, 100), random.uniform(-100, 100), -401, 0)
         for _ in range(10)
     ]
     _verifier_zone([pose_depart, *points], repere="robot")
@@ -517,7 +517,9 @@ def fat_precision_robot() -> None:
             )
         attendre_fin_mouvement()
         pose_depart = getposition(repere="robot")
- 
+        mouvement_point_lineaire_z(-98,vitesse_mm_s=100)
+        attendre_confirmation()
+        mouvement_point_lineaire_z(98,vitesse_mm_s=100)
         attendre_confirmation(
             f"Phase linéaire, point {numero}/10 : prenez la mesure puis tapez yes."
         )

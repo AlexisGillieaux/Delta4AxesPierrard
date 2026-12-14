@@ -4,7 +4,7 @@ from trajectoires4Axes import *
 from collections.abc import Iterable
 import math
 from numbers import Integral, Real
-longueur_outil_mm = 100  # longueur par défaut de l'outil (mm) PINCE=13 CM , outil= 8
+longueur_outil_mm = 130  # longueur par défaut de l'outil (mm) PINCE=13 CM , outil= 8
 _Z_MIN_MM = -601.0+longueur_outil_mm
 _Z_MAX_MM = -250.0
 _AXE4_MIN_DEG = -175.1
@@ -899,11 +899,11 @@ def mouvement_point_lineaire(
         depart=getposition(),
         arrivee=point,
         vitesse_mm_s=vitesse_mm_s,
-        acceleration_mm_s2=60,
-        vitesse_bras_deg_s=60,
-        acceleration_bras_deg_s2=60,
-        vitesse_axe4_deg_s=60,
-        acceleration_axe4_deg_s2=80,
+        acceleration_mm_s2=1000,
+        vitesse_bras_deg_s=80,
+        acceleration_bras_deg_s2=100,
+        vitesse_axe4_deg_s=80,
+        acceleration_axe4_deg_s2=100,
     )
  
  

@@ -19,17 +19,17 @@ from Fonctions_Test import *
 # fin_communication()
 
 # homing()
-stop()
-#start()
-#mouvement_point_lineaire([0, 0, -500, 0], vitesse_mm_s=100)
+# stop()
+# set_homing(0,0,-450,0)
+# start()
+
 # set_homing(0,0,-400,0)
 # homing()
 # fermerpince()
 # ouvrirpince()
-# stop()
+stop()
 # start()
-# mouvement_point_lineaire([0, 0, -450, 0], vitesse_mm_s=100)
-# FAT_Soulever_Charge()
+# mouvement_point_lineaire([0, 0, -460, 175], vitesse_mm_s=250)
 
 # start()
 # A=list(getposition(repere="robot"))
@@ -38,13 +38,25 @@ stop()
 #      vitesse_moteurs_deg_s=50,acceleration_moteurs_deg_s2=30,
 #      vitesse_axe4_deg_s=30,acceleration_axe4_deg_s2=50)
 
-# creer_repere_utilisateur([0, 0, -300, 0], [249, 0, -300, 0])
-# utiliser_repere("robot")
+# creer_repere_utilisateur([-50, -200, -460, 0], [0, 0, -460, 0])
+# utiliser_repere("utilisateur")
 # repere_actif()
-
-# creer_repere_outil([0, 0, -300, 0], [249, 0, -300, 0],[0, 0, -300, 60],100)
+# mouvement_point_lineaire([250, 0, 0, 0], vitesse_mm_s=250)
+# utiliser_repere("robot")
+# creer_repere_outil([0, 0, -460, 0], [35.36, 35.36, -460, 45],[-50, 50, -460, 50],130)
 # utiliser_outil("bride")
+# utiliser_repere("robot")
+# mouvement_point_lineaire([0, 0, -460, 0], vitesse_mm_s=250)
+# mouvement_point_lineaire([0, 0, -460,90 ], vitesse_mm_s=250)
 # outil_actif()
+
+# mouvement_point_lineaire([0, 0, -300, 0], vitesse_mm_s=250)
+# ouvrirpince()
+# fermerpince(pou)
+# start()
+# utiliser_outil("bride")
+# mouvement_point_lineaire([0, 0, -460, 0], vitesse_mm_s=250)
+# mouvement_point_lineaire([0, 0, -460, 90], vitesse_mm_s=250)
 # mouvementJoint(
 #      depart=[0,0,-300,0],arrivee=[100, 200, -450, 0],
 #      vitesse_axe4_deg_s=30,acceleration_axe4_deg_s2=50)
