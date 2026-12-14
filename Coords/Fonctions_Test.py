@@ -188,6 +188,7 @@ def FAT_Vitesse_Pince() -> None:
     )
     print("Ouverture de la pince.")
     ouvrirpince()
+    attendre_confirmation()
     print("Fermeture de la pince.")
     fermerpince()
     print(
@@ -452,7 +453,7 @@ def FAT_Soulever_Charge() -> None:
     attendre_confirmation()
     fermerpince()
     pose_depart = getposition(repere="robot")
-    hauteur_levee = min(125.0, _Z_MAX_MM - pose_depart[2])
+    hauteur_levee = 125
     if hauteur_levee <= 0:
         raise ValueError(
             "Impossible de lever la charge tout en restant dans la zone z "
@@ -475,6 +476,7 @@ def FAT_Soulever_Charge() -> None:
     ):
         raise RuntimeError("Le levage de la charge a échoué.")
     attendre_fin_mouvement()
+    ouvrirpince()
     print(f"Levage terminé : {hauteur_levee:g} mm.")
 
 

@@ -5,13 +5,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "Coords"))   # Fonction
 
 import Fonctions_Test
 from Fonctions_Test import *
+# print(getposition())
 # FAT_Répétabilité_Coins()
 # start()
 # fat_precision_robot()
 # FAT_Vitesse_Pince()
 # FAT_Vitesse_Robot()
 # FAT_Aller_Retour()
-# FAT_Angle_Pince()
+FAT_Angle_Pince()
 # FAT_Précision_Pince()
 # FAT_Soulever_Charge()
 # fat_precision_robot()
