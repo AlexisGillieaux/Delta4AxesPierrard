@@ -324,8 +324,8 @@ def FAT_Angle_Pince() -> None:
     attendre_fin_mouvement()
     position_depart = getposition(repere="robot")
     x, y, z, _ = position_depart
-    pose_minimale = (x, y, z, -169)
-    pose_maximale = (x, y, z, 169)
+    pose_minimale = (x, y, z, -175)
+    pose_maximale = (x, y, z, 175)
 
     print("Déplacement de l'axe 4 vers -175 degrés.")
     if not mouvementJoint(

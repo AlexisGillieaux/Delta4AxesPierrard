@@ -7,8 +7,8 @@ from numbers import Integral, Real
 
 _Z_MIN_MM = -460.0
 _Z_MAX_MM = -250.0
-_AXE4_MIN_DEG = -170.0
-_AXE4_MAX_DEG = 170.0
+_AXE4_MIN_DEG = -181.0   # comme AXE4_MIN_DEG / AXE4_MAX_DEG de main.cpp
+_AXE4_MAX_DEG = 181.0
 
 __all__ = [
     "protocole_raspberry_teensy",
@@ -1214,7 +1214,7 @@ def _position_cible_relative_axe4(
 
 
 def mouvement_point_joint_axe4(n_deg: Real) -> bool:
-    """Tourne l'axe 4 de n_deg en mouvement articulaire, entre -170° et +170°."""
+    """Tourne l'axe 4 de n_deg en mouvement articulaire, entre -181° et +181°."""
     depart, arrivee = _position_cible_relative_axe4(n_deg)
     return mouvementJoint(
         depart=depart,
@@ -1248,7 +1248,7 @@ def _mouvement_relatif_lineaire(
  
  
 def mouvement_point_lineaire_axe4(n_deg: Real) -> bool:
-    """Tourne l'axe 4 de n_deg en mouvement linéaire, entre -170° et +170°."""
+    """Tourne l'axe 4 de n_deg en mouvement linéaire, entre -181° et +181°."""
     depart, arrivee = _position_cible_relative_axe4(n_deg)
     return mouvementLineaire(
         depart=depart,

@@ -140,7 +140,7 @@ Les fonctions de mouvement rendent la main dès que le Teensy a accepté le mouv
 | `getposition(repere=None, outil=None)` | Position actuelle `(x, y, z, rz)` |
 | `mouvement_point_joint(point)` / `mouvement_point_lineaire(point, vitesse_mm_s=100)` | Va à `[x, y, z, rz]` depuis la position actuelle |
 | `mouvement_point_joint_x/y/z(n_mm)`, `mouvement_point_lineaire_x/y/z(n_mm, vitesse_mm_s=100)` | Déplacement relatif sur un axe |
-| `mouvement_point_joint_axe4(n_deg)`, `mouvement_point_lineaire_axe4(n_deg)` | Rotation relative du plateau, entre -170° et +170° |
+| `mouvement_point_joint_axe4(n_deg)`, `mouvement_point_lineaire_axe4(n_deg)` | Rotation relative du plateau, entre -181° et +181° |
 | `mouvementJoint(...)`, `mouvementLineaire(...)` | Mouvement complet avec départ, arrivée, vitesses et accélérations au choix |
 | `fonctionrasp.deplacement_complet_joint(poses)`, `fonctionrasp.deplacement_complet_lineaire(poses)` | Enchaîne une liste de poses (pas exportées par `from fonctionrasp import *`) |
 | `ouvrirpince(pourcentage=100)`, `fermerpince(pourcentage=100)` | Pince ; la fermeture serre la pièce avec une force limitée |
@@ -164,7 +164,7 @@ Les deux sont **gardés par le Teensy** (en mémoire vive) : un autre programme 
 | Zone d'action de la bride | z de -460 à -250 mm, x² + y² ≤ 250² | Python, sur chaque point de chaque matrice |
 | Cadre de la bride | x, y de -250 à 250 mm, z de -600 à -250 mm | Teensy |
 | Angles des bras | -50° à 110° (0° : bras horizontal, 90° : bras pendant) ; 90°/s au plus | Teensy |
-| Axe 4 | -170° à +170° autour de son zéro (câble de la pince) ; 180°/s au plus | Teensy (et Python pour les rotations relatives `*_axe4`) |
+| Axe 4 | -181° à +181° autour de son zéro (câble de la pince) ; 180°/s au plus | Teensy (et Python pour les rotations relatives `*_axe4`) |
 | Vitesse et accélération linéaires | 1 à 250 mm/s, 1 à 1000 mm/s² | Python |
 | Matrices | 9999 points au plus, 8 mouvements en file d'attente | Python et Teensy |
 
@@ -202,8 +202,8 @@ Les angles des matrices sont en **centièmes de degré**, avec le même pas de t
 ### Réglages principaux (en tête de `main.cpp`)
 
 - Bras : zéro à 5000 pas (bras horizontal), homing par défaut à 0° (bride à z = -282,8 mm).
-- Pince : fermée à 190°, ouverte à 230° (angles du servo), serrage à 70 % du courant maximum.
-- Axe 4 : zéro à 1717 pas (150,9°), servo en mode « position étendue » (plusieurs tours) ; consignes toujours ramenées entre -170° et +170°. Au démarrage, un plateau à plus de 175° du zéro est laissé libre, à ramener à la main (il est alors impossible de savoir de quel côté le câble est enroulé).
+- Pince : fermée à 185°, ouverte à 230° (angles du servo), serrage à 70 % du courant maximum.
+- Axe 4 : zéro à 1717 pas (150,9°), servo en mode « position étendue » (plusieurs tours) ; consignes toujours ramenées entre -181° et +181°. Le servo ne connaît sa position qu'à un tour près quand il démarre : avec des butées au-delà de ±180°, +179° et -181° donnent la même lecture. Au démarrage (ou à la remise sous couple), un plateau à 178° ou plus du zéro est donc laissé libre, à ramener à la main vers 0, câble détendu. `stop()` ramène l'axe 4 à 0 avant de couper : le cas ne se présente qu'après une rotation à la main ou une coupure de courant.
 - `ARRET_Z_MAX_MM = -390` : `stop()` ne coupe le couple que si le plateau s'arrête plus bas.
 
 ---
@@ -316,7 +316,6 @@ python "Visualisation 3D/Maxendre_NiceGui.py"     # http://localhost:8080
 ## Limites connues
 
 - **Lignes droites approximatives** : les variateurs A6-RS n'acceptent que des vitesses entières en tr/min pour leurs 16 segments. Quand un bras doit tourner lentement, la bride s'écarte de la droite (jusqu'à environ 15 mm aux faibles vitesses). Le Teensy l'écrit dans son journal mais fait le mouvement. La vraie solution est de commander les variateurs en impulsions (step/dir) depuis le Teensy ; le PCB a déjà les liaisons Puls/Sign (broches 3, 4, 5, 6, 9 et 10).
-- **`FAT_Angle_Pince`** fait tourner l'axe 4 de -169° à +169° (338°), mais demande au moins 350° pour valider : avec les butées de ±170° (câble de la pince), il ne peut pas réussir tel quel.
 - **Repères, outil et homing** sont oubliés au redémarrage du Teensy.
 - Le sens de rotation de l'axe 4 (`AXE4_SENS`) est marqué « à vérifier » dans `main.cpp`.
 - **VS Code** peut afficher « Import "fonctionrasp" could not be resolved » dans les scripts de la racine : ce n'est qu'un avertissement de l'éditeur. Pour le faire disparaître, ajouter `"python.analysis.extraPaths": ["./Coords"]` dans `.vscode/settings.json`.

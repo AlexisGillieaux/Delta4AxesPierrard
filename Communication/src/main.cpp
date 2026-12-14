@@ -178,7 +178,7 @@ constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
 constexpr uint8_t PINCE_OE = 30;
 constexpr uint32_t PINCE_DEBIT = 57600;
 constexpr double ANGLE_PINCE_OUVERTE_DEG = 230.0; // mesuré avec test_dynamixel : grande ouverte
-constexpr double ANGLE_PINCE_FERMEE_DEG = 190.0;  // mesuré : fermée SANS pièce (NAN : OPEN/CLOSE refusés)
+constexpr double ANGLE_PINCE_FERMEE_DEG = 185.0;  // fermée SANS pièce (NAN : OPEN/CLOSE refusés)
 constexpr double FORCE_PINCE_POURCENT = 70.0;   // force de serrage (100 % : risque de chauffe)
 constexpr uint32_t VITESSE_PINCE = 100;         // x 0,229 tr/min = 137°/s
 constexpr uint32_t ACCELERATION_PINCE = 50;     // x 214,6 tr/min²
@@ -192,6 +192,9 @@ constexpr uint32_t PINCE_DUREE_MAX_MS = 1500;   // la réponse part avant les 2 
    θ4 = -170 tombe sous 0° du servo (-217 pas) : servo en mode 4 (position étendue, plusieurs
    tours, consignes négatives possibles). Sa position n'est sûre qu'à un tour près (remise sur un
    tour quand il est rallumé) : au réglage, le Teensy prend le tour qui met θ4 au plus près de 0.
+   Avec des butées au-delà de ±180°, une même lecture peut venir de deux θ4 permis (ex. +179 et
+   -181) : au réglage, un plateau dans cette zone ambiguë (|θ4| >= 178° avec ±181°) est laissé
+   libre, à ramener à la main (le câble pourrait sinon s'enrouler d'un tour de plus).
    Toute consigne est ramenée entre AXE4_MIN_DEG et AXE4_MAX_DEG. Profil en TEMPS : pendant un
    mouvement, le Teensy lui envoie toutes les AXE4_PERIODE_MS la position prévue AXE4_AVANCE_MS
    plus tard, à atteindre en AXE4_AVANCE_MS. Il tourne donc en même temps que les bras. */
@@ -199,9 +202,9 @@ constexpr uint8_t AXE4_OE = 36;
 constexpr uint32_t AXE4_DEBIT = 57600;
 constexpr int32_t AXE4_ZERO_PAS = 1717;         // position du servo à θ4 = 0 (150,9°), mesurée
 constexpr int8_t AXE4_SENS = 1;                 // +1 : θ4 > 0 fait monter la position du servo. À VÉRIFIER
-constexpr double AXE4_MIN_DEG = -181.0;         // butées de θ4 : jamais plus de 170° du zéro (câble de la pince)
+constexpr double AXE4_MIN_DEG = -181.0;         // butées de θ4 : jamais plus de 181° du zéro (câble de la pince)
 constexpr double AXE4_MAX_DEG = 181.0;
-constexpr double AXE4_DEPASSEMENT_DEG = 5.0;    // au réglage, θ4 plus loin que les butées + 5° : servo libre
+constexpr double AXE4_DEPASSEMENT_DEG = 1.0;    // au réglage, θ4 plus loin que les butées + 1° : servo libre
 constexpr double AXE4_VITESSE_MAX_DEG_S = 180.0;   // vitesse max de θ4 dans une matrice
 constexpr double AXE4_ECART_DEPART_DEG = 1.0;   // matrice refusée si θ4 part de plus loin
 constexpr double HOMING_AXE4_DEG = 0.0;         // θ4 du homing (SET_HOMING le remplace)
@@ -209,8 +212,8 @@ constexpr uint32_t AXE4_PERIODE_MS = 20;
 constexpr uint32_t AXE4_AVANCE_MS = 100;        // une pause du Teensy plus courte ne l'arrête pas
 constexpr uint8_t AXE4_ECHECS_MAX = 5;          // envois ratés de suite : mouvement arrêté
 constexpr size_t AXE4_POINTS = 101;             // points de θ4 gardés par mouvement (en file aussi)
-static_assert(AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG < 180.0 && AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG > -180.0,
-              "butees de l'axe 4 a moins de 180 deg du zero : sinon le tour du servo serait ambigu");
+static_assert(AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG < 360.0 && AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG > -360.0,
+              "butees de l'axe 4 a moins d'un tour du zero : sinon theta4 = 0 lui-meme serait ambigu");
 
 /* STOP_AFTER_MOVE : pas de coupure du couple si le plateau s'arrête plus haut (il tomberait).
    stop() de fonctionrasp.py s'arrête à z = -395 : avec la pince montée, c'est la hauteur de repos */
@@ -582,11 +585,21 @@ uint32_t pasAxe4(double deg)
     return (uint32_t)(axe4.zeroPas + AXE4_SENS * (int32_t)lround(deg * 4096.0 / 360.0));
 }
 
-/* Tour du servo qui met θ4 entre -180 et +180 pour cette position (sa position n'est sûre qu'à un
-   tour près : remise sur un tour quand il est rallumé) */
-void calerTourAxe4(uint32_t position)
+/* Tour du servo qui met θ4 au plus près de referenceDeg pour cette position (sa position n'est
+   sûre qu'à un tour près : remise sur un tour quand il est rallumé). Référence 0 : θ4 entre -180
+   et +180. */
+void calerTourAxe4(uint32_t position, double referenceDeg = 0.0)
 {
-    axe4.zeroPas = AXE4_ZERO_PAS + 4096 * (int32_t)floor(((int32_t)position - AXE4_ZERO_PAS + 2048) / 4096.0);
+    const double attendu = AXE4_ZERO_PAS + AXE4_SENS * referenceDeg * 4096.0 / 360.0;
+    axe4.zeroPas = AXE4_ZERO_PAS + 4096 * (int32_t)floor(((int32_t)position - attendu + 2048) / 4096.0);
+}
+
+/* θ4 lu au réglage (référence 0) : true si un autre tour du servo donnerait aussi un θ4 permis
+   (butées + AXE4_DEPASSEMENT_DEG). Impossible avec des butées à moins de 180° du zéro. */
+bool axe4Ambigu(double deg)
+{
+    return deg >= 0.0 ? deg - 360.0 >= AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG
+                      : deg + 360.0 <= AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG;
 }
 
 /* Trouve le servo et le règle : mode 4, profil en temps, puis couple (en tenant sa position).
@@ -620,13 +633,14 @@ bool preparerAxe4()
     }
     calerTourAxe4(position);
     const double deg = degAxe4(position);
-    if (deg < AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG || deg > AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG) {
+    const bool ambigu = axe4Ambigu(deg);
+    if (ambigu || deg < AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG || deg > AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG) {
         if (couple) {
             axe4Dxl.ecrire(DXL::COUPLE, 1, 0);
         }
         axe4.consigneDeg = deg;                 // GETPOSITION le donne : le Raspberry ne part pas de là
-        snprintf(axe4.raison, sizeof(axe4.raison), "theta4 = %.0f deg, hors des butees : tourner le plateau a la main vers 0",
-                 deg);
+        snprintf(axe4.raison, sizeof(axe4.raison), "theta4 = %.0f deg, %s : ramener a la main vers 0 (cable detendu)", deg,
+                 ambigu ? "tour ambigu" : "hors des butees");
         journal("Axe 4 : %s (servo libre)", axe4.raison);
         return axe4.pret = false;
     }
@@ -2118,7 +2132,8 @@ double theta4Actuel()
     double deg;
     uint32_t position;
     if (axe4.coupe && axe4Dxl.lire(DXL::POSITION, 4, position)) {
-        calerTourAxe4(position);                // servo libre : peut-être tourné à la main ou rallumé
+        calerTourAxe4(position, axe4.consigneDeg);   // libre : tourné à la main ou rallumé, au plus près
+                                                     // de la dernière position connue
         return axe4.consigneDeg = degAxe4(position);
     }
     if (!axe4.actif) {

@@ -64,11 +64,11 @@ class DecoderPositionTests(unittest.TestCase):
     def test_axis4_relative_target_enforces_limits(self) -> None:
         with (
             patch("fonctionrasp.attendre_fin_mouvement"),
-            patch("fonctionrasp.getposition", return_value=(0, 0, -350, 160)),
+            patch("fonctionrasp.getposition", return_value=(0, 0, -350, 171)),
         ):
             depart, arrivee = _position_cible_relative_axe4(10)
-            self.assertEqual(depart[3], 160)
-            self.assertEqual(arrivee[3], 170)
+            self.assertEqual(depart[3], 171)
+            self.assertEqual(arrivee[3], 181)
 
             with self.assertRaisesRegex(ValueError, "dépasserait les limites"):
                 _position_cible_relative_axe4(11)
