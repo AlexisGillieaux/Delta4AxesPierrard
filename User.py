@@ -5,6 +5,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "Coords"))   # fonction
 
 import fonctionrasp
 from fonctionrasp import *
+#############################################################
+#NE PAS MODIFIER LES LIGNES CI-DESSOUS, SINON LE PROGRAMME NE FONCTIONNERA PAS#
+#############################################################
+
+
 # protocole_raspberry_teensy("/dev/serial0", 115200,3)
 # protocole_raspberry_teensy()
 
@@ -15,7 +20,7 @@ from fonctionrasp import *
 # set_homing(0,0,-400,0)
 # homing()
 
-# stop()
+stop()
 # start()
 # start()
 # A=list(getposition(repere="robot"))

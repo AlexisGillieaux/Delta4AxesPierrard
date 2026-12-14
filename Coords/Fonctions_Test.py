@@ -353,7 +353,7 @@ def FAT_Angle_Pince() -> None:
     ):
         raise RuntimeError("La rotation de l'axe 4 jusqu'à +175 degrés a échoué.")
     attendre_fin_mouvement()
-
+    attendre_confirmation()
     mesure = input("Entrez l'angle total mesuré sur l'arc, en degrés : ").strip().replace(",", ".")
     try:
         angle_mesure = float(mesure)
@@ -449,7 +449,7 @@ def FAT_Soulever_Charge() -> None:
     ):
         raise RuntimeError("Le déplacement vers la pose de saisie du cube a échoué.")
     attendre_fin_mouvement()
-
+    attendre_confirmation()
     fermerpince()
     pose_depart = getposition(repere="robot")
     hauteur_levee = min(125.0, _Z_MAX_MM - pose_depart[2])
