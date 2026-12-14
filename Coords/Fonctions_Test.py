@@ -429,7 +429,7 @@ def FAT_Précision_Pince() -> None:
 
 def FAT_Soulever_Charge() -> None:
     """Saisit le cube puis le lève jusqu'à 125 mm sans dépasser z = -300 mm."""
-    pose_saisie = (0, 0, -400, 0)
+    pose_saisie = (0, 0, -460, 0)
     attendre_confirmation(
         "Placez le cube à la pose de saisie (0, 0, -400, 0) dans le repère robot. "
         "Vérifiez que le robot est en position initiale et que le trajet direct est dégagé. "

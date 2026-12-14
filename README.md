@@ -133,8 +133,9 @@ Les fonctions de mouvement rendent la main dès que le Teensy a accepté le mouv
 
 | Fonction | Rôle |
 |----------|------|
-| `start()`, `homing()` | Remet les moteurs sous couple si `stop()` les a coupés, puis homing (attend la fin) |
-| `stop()` | Homing, descente en ligne droite de la bride à (0, 0, -460), puis coupure des moteurs |
+| `start()`, `homing()` | Remet sous couple les moteurs coupés (bras, pince, axe 4), puis homing : bras à la pose de homing, axe 4 à 0 (attend la fin) |
+| `stop()` | Homing, descente en ligne droite de la bride à (0, 0, -460), puis coupure des bras, de la pince et de l'axe 4 |
+| `desalimenter_servos(moteur="tous")`, `alimenter_servos(moteur="tous")` | Coupe / remet le couple de la pince et de l'axe 4 (`"tous"`, `"pince"` ou `"axe4"`) ; les bras restent tenus |
 | `set_homing(x, y, z, rz)` | Nouvelle pose de homing (bride, repère robot), jusqu'au redémarrage du Teensy |
 | `getposition(repere=None, outil=None)` | Position actuelle `(x, y, z, rz)` |
 | `mouvement_point_joint(point)` / `mouvement_point_lineaire(point, vitesse_mm_s=100)` | Va à `[x, y, z, rz]` depuis la position actuelle |
@@ -167,7 +168,8 @@ Les deux sont **gardés par le Teensy** (en mémoire vive) : un autre programme 
 | Vitesse et accélération linéaires | 1 à 250 mm/s, 1 à 1000 mm/s² | Python |
 | Matrices | 9999 points au plus, 8 mouvements en file d'attente | Python et Teensy |
 
-- Le couple n'est **jamais coupé** automatiquement, sauf par `stop()` (une fois le plateau descendu sous z = -390 mm) et par la commande `off` du PC, après confirmation. Un arrêt ou une erreur laisse les moteurs tenir leurs positions.
+- Le couple des bras n'est **jamais coupé** automatiquement, sauf par `stop()` (une fois le plateau descendu sous z = -390 mm) et par la commande `off` du PC, après confirmation. Un arrêt ou une erreur laisse les moteurs tenir leurs positions.
+- La pince et l'axe 4 ne sont coupés que par `stop()` et `desalimenter_servos()` ; ils restent alors libres (la pince lâche sa pièce, le plateau se tourne à la main) jusqu'à `alimenter_servos()`, `start()` ou `homing()`. `ouvrirpince()` et `fermerpince()` remettent aussi la pince sous couple.
 - Chaque matrice est vérifiée par le Teensy avant d'être acceptée : butées, vitesses, configuration possible pour le delta, cadre, et départ à la position actuelle du robot (ou à la fin du mouvement précédent).
 - Variateur en défaut ou muet : le mouvement s'arrête, les autres moteurs tiennent, et le robot se remet sous couple dès que tout répond à nouveau.
 
@@ -185,8 +187,9 @@ Les deux sont **gardés par le Teensy** (en mémoire vive) : un autre programme 
 | `HOMING` / `SET_HOMING x y z t4` | `MATRIX_DONE` / `HOMING_SET` |
 | `GETPOSITION` | `POSITION x y z t4` (bride, repère robot ; t4 = angle de l'axe 4) |
 | `WAIT_MOTION` | `MOTION_DONE` quand tous les mouvements sont finis |
-| `STOP_AFTER_MOVE` | `STOP_QUEUED`, puis coupure du couple à la fin du mouvement |
+| `STOP_AFTER_MOVE` | `STOP_QUEUED`, puis coupure du couple (bras, pince, axe 4) à la fin du mouvement |
 | `OPEN n` / `CLOSE n` | `OK OPEN n` / `OK CLOSE n` quand la pince a fini |
+| `SERVO_OFF TOUS/PINCE/AXE4`, `SERVO_ON TOUS/PINCE/AXE4` | `SERVO_OFF_DONE`, `SERVO_ON_DONE` (coupure refusée pendant un mouvement) |
 | `SET_FRAME x y z rz`, `USE_FRAME ROBOT/USER`, `GET_FRAME` | `FRAME_SET`, `FRAME_USED`, `FRAME ...` |
 | `SET_TOOL x y z`, `USE_TOOL BRIDE/OUTIL`, `GET_TOOL` | `TOOL_SET`, `TOOL_USED`, `TOOL ...` |
 

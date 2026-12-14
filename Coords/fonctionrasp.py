@@ -42,6 +42,8 @@ __all__ = [
     "mouvement_point_lineaire_axe4",
     "ouvrirpince",
     "fermerpince",
+    "desalimenter_servos",
+    "alimenter_servos",
 ]
  
  
@@ -282,8 +284,10 @@ def homing(
     timeout_s: float = 10,
 ) -> bool:
     """Demande au Teensy le homing et attend la fin de son mouvement.
- 
-    Après stop(), le Teensy remet d'abord les moteurs sous couple : environ 2 s.
+
+    Le Teensy remet d'abord sous couple les bras coupés par stop() (environ 2 s), la pince et
+    l'axe 4 coupés par stop() ou desalimenter_servos(). Les bras vont à la pose de homing et
+    l'axe 4 à 0 (ou au rz donné à set_homing()).
     """
     resultat = _envoyer_commande_teensy(
         "HOMING", "MATRIX_DONE", port, baudrate, timeout_s
@@ -978,6 +982,48 @@ def fermerpince(
 ) -> None:
     """Vérifie la liaison, demande CLOSE et termine la communication."""
     _commander_pince(port, "CLOSE", pourcentage, timeout_s)
+
+
+_SERVOS = {"tous": "TOUS", "pince": "PINCE", "axe4": "AXE4"}
+
+
+def _nom_servos(moteur: str) -> str:
+    if moteur not in _SERVOS:
+        raise ValueError('Le moteur doit être "tous", "pince" ou "axe4".')
+    return _SERVOS[moteur]
+
+
+def desalimenter_servos(
+    moteur: str = "tous",
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> bool:
+    """Coupe le couple de la pince et/ou de l'axe 4 (moteur : "tous", "pince" ou "axe4").
+
+    Attend d'abord que le robot soit arrivé. Les servos deviennent libres : la pince lâche ce
+    qu'elle tient, le plateau se tourne à la main. Les bras restent sous couple. Ils restent
+    coupés jusqu'à alimenter_servos(), start() ou homing() (et ouvrirpince() / fermerpince()
+    pour la pince). stop() les coupe aussi.
+    """
+    nom = _nom_servos(moteur)
+    attendre_fin_mouvement()
+    _envoyer_commande_teensy(f"SERVO_OFF {nom}", "SERVO_OFF_DONE", port, baudrate, timeout_s)
+    print(f"Couple coupé : {moteur}.")
+    return True
+
+
+def alimenter_servos(
+    moteur: str = "tous",
+    port: str = "/dev/serial0",
+    baudrate: int = 115200,
+    timeout_s: float = 2,
+) -> bool:
+    """Remet sous couple la pince et/ou l'axe 4 (moteur : "tous", "pince" ou "axe4"), là où ils sont."""
+    nom = _nom_servos(moteur)
+    _envoyer_commande_teensy(f"SERVO_ON {nom}", "SERVO_ON_DONE", port, baudrate, timeout_s)
+    print(f"Sous couple : {moteur}.")
+    return True
    
 def attendre_confirmation(message: str = "Confirmez-vous cette action ?") -> None:
     """Bloque la suite du programme jusqu'à une confirmation explicite ``yes``."""
@@ -1233,13 +1279,16 @@ def mouvement_point_lineaire_z(n_mm: Real, vitesse_mm_s: Real = 100) -> bool:
  
  
 def start() -> bool:
-    """Remet les moteurs sous couple si stop() les a coupés, puis lance le homing du robot."""
+    """Remet sous couple les moteurs coupés (bras, pince, axe 4), puis homing : axe 4 à 0."""
     return homing()
  
  
 def stop() -> bool:
     """Fait le homing, rejoint la pose de repos et demande l'arrêt après ce mouvement.
- 
+
+    À l'arrivée, le Teensy coupe le couple des bras, de la pince et de l'axe 4 ; start() les
+    remet sous couple.
+
     Le firmware doit répondre à WAIT_MOTION par MOTION_DONE et à STOP_AFTER_MOVE
     par STOP_QUEUED. STOP_AFTER_MOVE doit couper les moteurs seulement après la
     fin du mouvement en cours. Le Teensy refuse de couper si le plateau s'arrête

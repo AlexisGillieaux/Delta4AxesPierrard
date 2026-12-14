@@ -38,6 +38,8 @@ COMMANDES_RASP = (
     "mouvement_point_lineaire_axe4",
     "ouvrirpince",
     "fermerpince",
+    "desalimenter_servos",
+    "alimenter_servos",
     "attendre_confirmation",
     "deplacement_complet_lineaire",
     "deplacement_complet_joint",
@@ -182,6 +184,8 @@ def executer_commande(nom: str) -> object:
         except ValueError as erreur:
             raise ValueError("Le pourcentage doit être un entier de 0 à 100.") from erreur
         return fonction(pourcentage=pourcentage)
+    if nom in {"desalimenter_servos", "alimenter_servos"}:
+        return fonction(input("Moteur (tous, pince, axe4) [tous] : ").strip() or "tous")
     if nom == "attendre_confirmation":
         return fonction(input("Message à afficher : "))
     if nom in {"deplacement_complet_lineaire", "deplacement_complet_joint"}:

@@ -33,8 +33,15 @@
  *                            sinon. OPEN n : ouverte à n % (100 = grande ouverte) ; CLOSE n : fermée à
  *                            n % (100 = fermée). La fermeture serre avec une force limitée (mode 5 du
  *                            servo) : elle s'arrête sur la pièce et la tient. Voir RÉGLAGES, PINCE.
+ *                            Une pince coupée par SERVO_OFF est d'abord remise sous couple.
+ *   SERVO_OFF TOUS | PINCE | AXE4 -> SERVO_OFF_DONE : coupe le couple de la pince et/ou de l'axe 4
+ *                            (servos libres : la pince lâche sa pièce). Refusé pendant un mouvement.
+ *                            Ils restent coupés jusqu'à SERVO_ON, HOMING, ou OPEN / CLOSE (pince).
+ *   SERVO_ON TOUS | PINCE | AXE4  -> SERVO_ON_DONE : les remet sous couple, là où ils sont
  *   HOMING                -> MATRIX_DONE ou ERROR_... : mouvement JOINT vers la pose de homing
- *                            (HOMING_DEG = 0 0 0, bras horizontaux, ou celle de SET_HOMING). Le
+ *                            (HOMING_DEG = 0 0 0, bras horizontaux, ou celle de SET_HOMING), axe 4
+ *                            à HOMING_AXE4_DEG = 0 (ou au t4 de SET_HOMING). Remet d'abord sous
+ *                            couple les bras coupés par STOP_AFTER_MOVE, la pince et l'axe 4. Le
  *                            Teensy fabrique lui-même la liste de points, qui passe par les mêmes
  *                            vérifications qu'une matrice reçue, et attend comme elle son tour
  *                            dans la file si un mouvement est en cours.
@@ -49,9 +56,10 @@
  *                            sont finis (tout de suite si rien ne bouge) ; ERROR ... si un mouvement
  *                            a échoué ou si le robot n'est plus prêt
  *   STOP_AFTER_MOVE       -> STOP_QUEUED, puis COUPE LE COUPLE quand les mouvements sont finis (fin de
- *                            stop() du Raspberry). Refusé (ERROR_...) si le plateau devait s'arrêter
- *                            plus haut que ARRET_Z_MAX_MM. Un mouvement qui échoue ou qu'on arrête
- *                            annule la coupure. Ensuite le robot reste hors couple : HOMING (start()
+ *                            stop() du Raspberry) : bras, pince et axe 4. Refusé (ERROR_...) si le
+ *                            plateau devait s'arrêter plus haut que ARRET_Z_MAX_MM. Un mouvement qui
+ *                            échoue ou qu'on arrête annule la coupure. Ensuite le robot reste hors
+ *                            couple : HOMING (start()
  *                            du Raspberry) ou on (PC) le remet sous couple.
  *   SET_FRAME x y z rz    -> FRAME_SET : garde le repère utilisateur (origine en mm dans le repère
  *                            robot, rz = angle de son axe X en degrés, Z vertical) et le rend actif
@@ -88,7 +96,8 @@
  * Sécurités : le robot ne lâche jamais ses bras.
  *   - Le couple n'est jamais coupé par ce programme, SAUF par la commande off du PC, après
  *     confirmation, et par STOP_AFTER_MOVE, une fois le plateau arrivé en bas. Un arrêt ou une
- *     erreur relâche seulement DI6, les moteurs tiennent leur position.
+ *     erreur relâche seulement DI6, les moteurs tiennent leur position. Pince et axe 4 : couple
+ *     coupé seulement par SERVO_OFF et STOP_AFTER_MOVE.
  *   - Chaque matrice est vérifiée avant d'être acceptée : angles dans les butées, vitesse,
  *     configuration possible pour le delta (cinématique de DeltaCoord), arrivée dans le
  *     cadre de travail, départ = position du robot (ou fin du mouvement précédent).
@@ -340,6 +349,7 @@ struct EtatAxe4 {
     bool premierEnvoi = false;
     bool dernierEnvoye = false;                 // la position finale est envoyée : il arrive
     uint8_t echecs = 0;                         // envois ratés de suite
+    bool coupe = false;                         // couple coupé exprès (SERVO_OFF, stop()) : pas remis tout seul
 };
 EtatAxe4 axe4;
 
@@ -355,6 +365,7 @@ struct EtatPince {
     uint32_t cible = 0;                         // pas
     uint32_t debutMs = 0, immobileMs = 0, dernierControleMs = 0;
     int32_t derniere = 0;
+    bool coupee = false;                        // couple coupé exprès (SERVO_OFF, stop())
 };
 EtatPince pince;
 
@@ -571,6 +582,13 @@ uint32_t pasAxe4(double deg)
     return (uint32_t)(axe4.zeroPas + AXE4_SENS * (int32_t)lround(deg * 4096.0 / 360.0));
 }
 
+/* Tour du servo qui met θ4 entre -180 et +180 pour cette position (sa position n'est sûre qu'à un
+   tour près : remise sur un tour quand il est rallumé) */
+void calerTourAxe4(uint32_t position)
+{
+    axe4.zeroPas = AXE4_ZERO_PAS + 4096 * (int32_t)floor(((int32_t)position - AXE4_ZERO_PAS + 2048) / 4096.0);
+}
+
 /* Trouve le servo et le règle : mode 4, profil en temps, puis couple (en tenant sa position).
    Mode et profil ne se changent que couple coupé : s'il le faut, le couple est coupé un instant
    (axe vertical, sans poids à tenir : rien ne tombe). Plateau plus loin que les butées : servo
@@ -600,8 +618,7 @@ bool preparerAxe4()
         snprintf(axe4.raison, sizeof(axe4.raison), "%s", axe4Dxl.erreur());
         return axe4.pret = false;
     }
-    /* Tour du servo qui met θ4 entre -180 et +180 */
-    axe4.zeroPas = AXE4_ZERO_PAS + 4096 * (int32_t)floor(((int32_t)position - AXE4_ZERO_PAS + 2048) / 4096.0);
+    calerTourAxe4(position);
     const double deg = degAxe4(position);
     if (deg < AXE4_MIN_DEG - AXE4_DEPASSEMENT_DEG || deg > AXE4_MAX_DEG + AXE4_DEPASSEMENT_DEG) {
         if (couple) {
@@ -628,9 +645,13 @@ bool preparerAxe4()
 }
 
 /* Prêt à tourner : sous couple. Couple coupé (servo rallumé : sa position est revenue sur un
-   tour) ou servo pas prêt : nouveau réglage, qui relit son tour. */
+   tour) ou servo pas prêt : nouveau réglage, qui relit son tour. Couple coupé exprès (SERVO_OFF,
+   stop()) : pas prêt, jusqu'à SERVO_ON ou HOMING. */
 bool axe4Pret()
 {
+    if (axe4.coupe) {
+        return false;
+    }
     uint32_t couple = 0;
     if (axe4.pret) {
         const bool lu = axe4Dxl.lire(DXL::COUPLE, 1, couple);
@@ -1538,6 +1559,7 @@ void accepterMatrice(Source source)
 /* ------------------------- Homing ------------------------- */
 
 void remettreCouple();
+bool alimenterServos(bool pinceAussi, bool axe4Aussi, char *message, size_t taille);
 
 /* Mouvement JOINT vers la pose de homing (homingDeg), depuis la position actuelle ou, si des
    mouvements sont en cours, depuis la fin du dernier : les fonctions du Raspberry rendent la
@@ -1561,6 +1583,15 @@ void lancerHoming(Source source)
     if (rx.active) {
         repondre(source, "ERROR_HOMING (une matrice est en cours de reception)");
         return;
+    }
+    /* start() après stop() ou SERVO_OFF : pince et axe 4 remis sous couple, l'axe 4 revient à 0 */
+    if (pince.coupee || axe4.coupe) {
+        char raisonServo[192];
+        if (alimenterServos(pince.coupee, axe4.coupe, raisonServo, sizeof(raisonServo))) {
+            journal("   Pince et axe 4 remis sous couple");
+        } else {
+            journal("   Remise sous couple incomplete : %s", raisonServo);
+        }
     }
     int32_t depart[NB_AXES];
     if (!departAttendu(depart)) {
@@ -1805,6 +1836,7 @@ bool preparerPince()
         return pince.prete = false;
     }
     pince.raison[0] = '\0';
+    pince.coupee = false;                       // OPEN / CLOSE après SERVO_OFF : remise sous couple
     journal("Pince prete : ID %u, modele %u, force %.0f %% (%lu sur %lu)", pinceDxl.id, modele, FORCE_PINCE_POURCENT,
             (unsigned long)courant, (unsigned long)limite);
     return pince.prete = true;
@@ -1925,6 +1957,89 @@ void commandePince(Source source, const char *texte)
     repondre(source, reponse);
 }
 
+/* ------------------------- Couple de la pince et de l'axe 4 ------------------------- */
+
+/* Couple coupé exprès : servo libre, il se tourne à la main (la pince lâche sa pièce ; l'axe 4 est
+   vertical, rien ne tombe). Pas remis tout seul : SERVO_ON, HOMING (start()), ou OPEN / CLOSE pour
+   la pince. false (raison dans message) si un servo demandé ne répond pas ; il est quand même
+   marqué coupé. */
+bool couperServos(bool coupePince, bool coupeAxe4, const char *pourquoi, char *message, size_t taille)
+{
+    message[0] = '\0';
+    if (coupePince) {
+        if (pince.enCours && pince.attendReponse) {
+            repondre(pince.source, "ERROR PINCE : COUPLE COUPE (SERVO_OFF) AVANT LA FIN");
+        }
+        pince.enCours = pince.attendReponse = false;
+        pince.prete = false;
+        pince.coupee = true;
+        snprintf(pince.raison, sizeof(pince.raison), "couple coupe (%s) : SERVO_ON, start() ou OPEN / CLOSE", pourquoi);
+        if (!pinceDxl.ecrire(DXL::COUPLE, 1, 0)) {
+            snprintf(message, taille, "pince : %s", pinceDxl.erreur());
+        }
+    }
+    if (coupeAxe4) {
+        axe4.actif = false;
+        axe4.pret = false;
+        axe4.coupe = true;
+        snprintf(axe4.raison, sizeof(axe4.raison), "couple coupe (%s) : SERVO_ON ou start()", pourquoi);
+        if (!axe4Dxl.ecrire(DXL::COUPLE, 1, 0)) {
+            const size_t n = strlen(message);
+            snprintf(message + n, taille - n, "%saxe 4 : %s", n ? " ; " : "", axe4Dxl.erreur());
+        }
+    }
+    journal("   Couple coupe (%s) :%s%s, servos libres%s%s", pourquoi, coupePince ? " pince" : "", coupeAxe4 ? " axe 4" : "",
+            message[0] ? " ; sans reponse : " : "", message);
+    return message[0] == '\0';
+}
+
+/* Remise sous couple, là où ils sont (réglage complet du servo). false (raison dans message) si un
+   servo demandé n'est pas prêt : absent, en erreur, ou axe 4 trop loin de son zéro. */
+bool alimenterServos(bool pinceAussi, bool axe4Aussi, char *message, size_t taille)
+{
+    message[0] = '\0';
+    if (pinceAussi && !preparerPince()) {
+        snprintf(message, taille, "pince : %s", pince.raison);
+    }
+    if (axe4Aussi) {
+        axe4.coupe = false;
+        if (!preparerAxe4()) {
+            const size_t n = strlen(message);
+            snprintf(message + n, taille - n, "%saxe 4 : %s", n ? " ; " : "", axe4.raison);
+        }
+    }
+    return message[0] == '\0';
+}
+
+/* SERVO_OFF TOUS | PINCE | AXE4 : couple coupé (refusé pendant un mouvement ou un OPEN / CLOSE).
+   SERVO_ON  TOUS | PINCE | AXE4 : remis sous couple. Les bras ne sont pas concernés. */
+void commandeServos(Source source, const char *texte)
+{
+    journal("%s -> Teensy : %s", nomSource(source), texte);
+    const bool couper = strncmp(texte, "SERVO_OFF ", 10) == 0;
+    const char *cible = texte + (couper ? 10 : 9);
+    const bool tous = strcmp(cible, "TOUS") == 0;
+    const bool pourPince = tous || strcmp(cible, "PINCE") == 0;
+    const bool pourAxe4 = tous || strcmp(cible, "AXE4") == 0;
+    char raisonServo[192], message[256];
+    if (!pourPince && !pourAxe4) {
+        snprintf(message, sizeof(message), "ERROR_%s (TOUS, PINCE ou AXE4 attendu)", couper ? "SERVO_OFF" : "SERVO_ON");
+    } else if (couper && (enMouvement() || fileTaille > 0 || pince.enCours)) {
+        snprintf(message, sizeof(message), "ERROR_SERVO_OFF (mouvement en cours : attendre la fin)");
+    } else if (couper) {
+        if (couperServos(pourPince, pourAxe4, "SERVO_OFF", raisonServo, sizeof(raisonServo))) {
+            snprintf(message, sizeof(message), "SERVO_OFF_DONE");
+        } else {
+            snprintf(message, sizeof(message), "ERROR_SERVO_OFF (%s)", raisonServo);
+        }
+    } else if (alimenterServos(pourPince, pourAxe4, raisonServo, sizeof(raisonServo))) {
+        snprintf(message, sizeof(message), "SERVO_ON_DONE");
+    } else {
+        snprintf(message, sizeof(message), "ERROR_SERVO_ON (%s)", raisonServo);
+    }
+    repondre(source, message);
+}
+
 /* ------------------------- Commandes ------------------------- */
 
 void afficherEtat()
@@ -2001,6 +2116,11 @@ bool lireBras(int32_t pos[NB_AXES], double angle[NB_AXES])
 double theta4Actuel()
 {
     double deg;
+    uint32_t position;
+    if (axe4.coupe && axe4Dxl.lire(DXL::POSITION, 4, position)) {
+        calerTourAxe4(position);                // servo libre : peut-être tourné à la main ou rallumé
+        return axe4.consigneDeg = degAxe4(position);
+    }
     if (!axe4.actif) {
         axe4Pret();                             // branché ou rallumé depuis le démarrage ?
     }
@@ -2384,6 +2504,8 @@ void traiterLigne(Source source, char *texte)
         typeEnAttente = false;
         journal("%s -> Teensy : STOP (fin de communication, le robot continue)", nomSource(source));
         repondre(source, "STOPPED");
+    } else if (strncmp(texte, "SERVO_OFF ", 10) == 0 || strncmp(texte, "SERVO_ON ", 9) == 0) {
+        commandeServos(source, texte);
     } else if (strncmp(texte, "OPEN ", 5) == 0 || strncmp(texte, "CLOSE ", 6) == 0) {
         journal("%s -> Teensy : %s", nomSource(source), texte);
         commandePince(source, texte);
@@ -2540,6 +2662,8 @@ void loop()
         if (arretDemande && etat == EtatRobot::PRET && !enMouvement() && fileTaille == 0) {
             repondreFinMouvements();            // WAIT_MOTION éventuel : avant de quitter PRET
             couperCouple("moteurs coupes par stop() : start() pour repartir", true);
+            char sansReponse[192];
+            couperServos(true, true, "stop()", sansReponse, sizeof(sansReponse));   // pince et axe 4 aussi
         }
     } else if (!coupleCoupe && maintenant - derniereRepriseMs >= REPRISE_MS) {   // coupé exprès : attendre on ou HOMING
         derniereRepriseMs = maintenant;
