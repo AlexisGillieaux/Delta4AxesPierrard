@@ -202,7 +202,7 @@ Les angles des matrices sont en **centièmes de degré**, avec le même pas de t
 ### Réglages principaux (en tête de `main.cpp`)
 
 - Bras : zéro à 5000 pas (bras horizontal), homing par défaut à 0° (bride à z = -282,8 mm).
-- Pince : fermée à 185°, ouverte à 230° (angles du servo), serrage à 70 % du courant maximum.
+- Pince : fermée à 180°, ouverte à 230° (angles du servo), serrage à 70 % du courant maximum.
 - Axe 4 : zéro à 1717 pas (150,9°), servo en mode « position étendue » (plusieurs tours) ; consignes toujours ramenées entre -181° et +181°. Le servo ne connaît sa position qu'à un tour près quand il démarre : avec des butées au-delà de ±180°, +179° et -181° donnent la même lecture. Au démarrage (ou à la remise sous couple), un plateau à 178° ou plus du zéro est donc laissé libre, à ramener à la main vers 0, câble détendu. `stop()` ramène l'axe 4 à 0 avant de couper : le cas ne se présente qu'après une rotation à la main ou une coupure de courant.
 - `ARRET_Z_MAX_MM = -390` : `stop()` ne coupe le couple que si le plateau s'arrête plus bas.
 

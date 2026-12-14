@@ -178,7 +178,7 @@ constexpr int32_t HOMING_PAS_MS = 20;           // un point toutes les 20 ms
 constexpr uint8_t PINCE_OE = 30;
 constexpr uint32_t PINCE_DEBIT = 57600;
 constexpr double ANGLE_PINCE_OUVERTE_DEG = 230.0; // mesuré avec test_dynamixel : grande ouverte
-constexpr double ANGLE_PINCE_FERMEE_DEG = 185.0;  // fermée SANS pièce (NAN : OPEN/CLOSE refusés)
+constexpr double ANGLE_PINCE_FERMEE_DEG = 180.0;  // fermée SANS pièce (NAN : OPEN/CLOSE refusés)
 constexpr double FORCE_PINCE_POURCENT = 70.0;   // force de serrage (100 % : risque de chauffe)
 constexpr uint32_t VITESSE_PINCE = 100;         // x 0,229 tr/min = 137°/s
 constexpr uint32_t ACCELERATION_PINCE = 50;     // x 214,6 tr/min²
